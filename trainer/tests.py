@@ -20,6 +20,7 @@ from trainer.metricas_ejecucion import (
     calcular_metricas_de_parte, resolver_instrumento, _cortes_registro, construir_mapa_tiempos,
     compactar_alertas_para_prompt, rango_comodo_sonando, pitch_a_sonando,
 )
+from trainer import circulo_quintas as cq
 
 
 def _mapa_tiempos_de(part):
@@ -2624,3 +2625,157 @@ class AlteracionesComoSimboloTests(TestCase):
         with translation.override('en'):
             self.assertEqual(_a_solfeo('B-3'), 'B♭3')
             self.assertEqual(_a_solfeo('C#4'), 'C♯4')
+
+
+class CirculoQuintasTests(TestCase):
+    """
+    Círculo de Quintas interactivo (sección Armonía) -- lógica pura en
+    trainer/circulo_quintas.py, sin estado, sin Tonal.js. Casos exigidos por
+    el plan aprobado: diatonicidad por grado (no por unión de notas sueltas),
+    ejemplo de dominante fijo por la armónica, nombre de acorde por nota más
+    grave, y la secuencia de modulación Do-Fa-Sol-Re.
+    """
+
+    def test_fa_disminuido_no_es_diatonico_a_la_menor(self):
+        """
+        PUNTO 2 del plan: Fa disminuido (clases 5, 8, 11) NO debe iluminar
+        La menor. Bajo el método incorrecto (unión de clases de altura de
+        menor natural + armónica, en vez de acordes reales por grado), SÍ
+        aparecería como falso positivo -- las 3 notas sueltas están cada una
+        en esa unión, pero ningún grado real de La menor natural o armónica
+        construye este acorde exacto (ver el docstring de
+        _acordes_diatonicos_de_escala).
+        """
+        miembros = cq.membresia_acorde({5, 8, 11})
+        self.assertFalse(
+            any(m['pitch_nombre'] == 'A' and m['modo'] == 'menor' for m in miembros),
+            "Fa disminuido no debe aparecer como diatónico de La menor",
+        )
+
+    def test_mi_mayor_es_diatonico_a_la_menor_via_armonica(self):
+        """
+        Decisión (a) del plan, con el ejemplo concreto de dominante mayor:
+        Mi mayor (Mi-Sol#-Si, clases 4, 8, 11) es el V de La menor SOLO bajo
+        la armónica (que sube el 7 grado a Sol#) -- la natural tiene V menor
+        (Mi-Sol-Si). Con natural + armónica evaluadas por separado (nunca por
+        unión), Mi mayor sí tiene que aparecer como diatónico de La menor.
+        """
+        miembros = cq.membresia_acorde({4, 8, 11})
+        self.assertTrue(
+            any(m['pitch_nombre'] == 'A' and m['modo'] == 'menor' for m in miembros),
+            "Mi mayor (V armonico) tiene que ser diatonico de La menor",
+        )
+
+    def test_mi_menor_v_natural_tambien_es_diatonico_a_la_menor(self):
+        """El V natural (Mi-Sol-Si, menor) tambien es diatonico -- la
+        armonica se evalua ADEMAS de la natural, nunca en lugar de ella."""
+        miembros = cq.membresia_acorde({4, 7, 11})
+        self.assertTrue(
+            any(m['pitch_nombre'] == 'A' and m['modo'] == 'menor' for m in miembros),
+        )
+
+    def test_do_mayor_triada_es_diatonica_a_varias_tonalidades(self):
+        """Sanity check de volumen: una triada mayor comun tiene que aparecer
+        en varias tonalidades (mayor donde es I/IV/V, menor donde aparece via
+        natural o armonica), nunca en cero ni en un numero absurdo."""
+        miembros = cq.membresia_acorde({0, 4, 7})
+        self.assertGreaterEqual(len(miembros), 5)
+        self.assertLessEqual(len(miembros), 10)
+
+    def test_acorde_vacio_o_sin_tonalidad_no_rompe(self):
+        self.assertEqual(cq.membresia_acorde(set()), [])
+        self.assertEqual(cq.membresia_acorde({0, 1, 2}), [])
+
+    def test_identificar_acorde_usa_nota_mas_grave_como_fundamental(self):
+        """
+        PUNTO 4 del plan: Lam7 (La-Do-Mi-Sol, grave La) y Do6 (Do-Mi-Sol-La,
+        grave Do) comparten el mismo conjunto de clases de altura {0,4,7,9}
+        pero son acordes distintos segun cual nota esta mas grave -- la
+        membresia en tonalidades (membresia_acorde) sigue siendo por
+        conjunto, sin mirar esto.
+        """
+        from django.utils import translation
+        with translation.override('es'):
+            am7 = cq.identificar_acorde([57, 60, 64, 67])
+            c6 = cq.identificar_acorde([60, 64, 67, 69])
+        self.assertEqual(am7['pitch_classes'], c6['pitch_classes'])
+        self.assertIn('La', am7['nombre'])
+        self.assertIn('m7', am7['nombre'])
+        self.assertIn('Do', c6['nombre'])
+        self.assertIn('6', c6['nombre'])
+        self.assertNotEqual(am7['nombre'], c6['nombre'])
+
+    def test_identificar_acorde_vacio(self):
+        self.assertIsNone(cq.identificar_acorde([]))
+
+    def test_cercania_vecina_relativa_paralela_lejana(self):
+        """Decision (d): vecina (6 notas compartidas), relativa (7, misma
+        escala), paralela (misma tonica, otro modo, marcado propio pese a
+        compartir el mismo numero de notas que 'media'), lejana (pocas)."""
+        por_clave = {(e['posicion'], e['modo']): e for e in cq.TABLA_TONALIDADES}
+        do_mayor = por_clave[(0, 'mayor')]
+        sol_mayor = por_clave[(1, 'mayor')]
+        la_menor = por_clave[(0, 'menor')]
+        do_menor = por_clave[(9, 'menor')]
+        fa_sost_mayor = por_clave[(6, 'mayor')]
+
+        self.assertEqual(cq.cercania(do_mayor, sol_mayor), 'vecina')
+        self.assertEqual(cq.cercania(do_mayor, la_menor), 'relativa')
+        self.assertEqual(cq.cercania(do_mayor, do_menor), 'paralela')
+        self.assertEqual(cq.cercania(do_mayor, fa_sost_mayor), 'lejana')
+        self.assertIsNone(cq.cercania(do_mayor, do_mayor))
+
+    def test_secuencia_do_fa_sol_re_modula_en_re(self):
+        """
+        Ejemplo completo pedido en el plan: Do - Fa - Sol - Re. Los primeros
+        tres acordes narrowan la interseccion hacia {Do mayor, La menor}; Re
+        mayor no es diatonico de ninguna de las dos (ni por natural ni por
+        armonica), asi que tiene que disparar una modulacion -- origen =
+        {Do mayor, La menor}, y la nueva ventana pasa a ser la membresia de
+        Re mayor solo.
+        """
+        do = [60, 64, 67]
+        fa = [65, 69, 72]
+        sol = [67, 71, 74]
+        re = [62, 66, 69]
+
+        r1 = cq.procesar_sesion([do])
+        self.assertFalse(r1['modulacion'])
+        self.assertEqual(r1['origen'], [])
+        nombres_r1 = {e['tonalidad'] for e in r1['donde_estoy']}
+        self.assertTrue(len(nombres_r1) >= 1)
+
+        r2 = cq.procesar_sesion([do, fa])
+        self.assertFalse(r2['modulacion'])
+        nombres_r2 = {e['tonalidad'] for e in r2['donde_estoy']}
+        self.assertTrue(nombres_r2.issubset(nombres_r1))
+
+        r3 = cq.procesar_sesion([do, fa, sol])
+        self.assertFalse(r3['modulacion'])
+        nombres_r3 = {e['tonalidad'] for e in r3['donde_estoy']}
+        self.assertTrue(nombres_r3.issubset(nombres_r2))
+
+        r4 = cq.procesar_sesion([do, fa, sol, re])
+        self.assertTrue(r4['modulacion'], "Re mayor tiene que romper la interseccion y disparar modulacion")
+        self.assertEqual({e['tonalidad'] for e in r4['origen']}, nombres_r3)
+        membresia_re = cq.membresia_acorde({2, 6, 9})
+        self.assertEqual(
+            {e['tonalidad'] for e in r4['donde_estoy']},
+            {cq._nombre_tonalidad(m) for m in membresia_re},
+        )
+        self.assertTrue(all(e['cercania'] is not None for e in r4['adonde_puedo_ir']))
+
+    def test_primer_acorde_de_la_sesion_no_tiene_gradiente_de_cercania(self):
+        """Con un solo acorde todavia no hay 'origen' -- el gradiente de
+        cercania no se puede mostrar (cercania: None en todas las
+        entradas), tal como se definio en el plan."""
+        r = cq.procesar_sesion([[60, 64, 67]])
+        self.assertTrue(all(e['cercania'] is None for e in r['adonde_puedo_ir']))
+        self.assertEqual(r['origen'], [])
+
+    def test_procesar_sesion_vacia_no_rompe(self):
+        r = cq.procesar_sesion([])
+        self.assertIsNone(r['acorde_actual'])
+        self.assertEqual(r['donde_estoy'], [])
+        self.assertEqual(r['adonde_puedo_ir'], [])
+        self.assertFalse(r['modulacion'])
