@@ -155,16 +155,24 @@ def cercania(entry_a, entry_b):
 
 def _mejor_cercania(entry_candidata, entradas_origen):
     """
-    PUNTO 1 del plan: cuando el origen tiene varias tonalidades (la
-    intersección previa no se redujo a una sola), se toma la relación con la
-    de MÁS notas compartidas -- la más cercana de todas. Devuelve None si
-    entradas_origen está vacía (no hay referencia todavía, ver
-    procesar_sesion) o si la única entrada de origen es la misma candidata.
+    Si la candidata ya está en el origen (misma posición Y modo que alguna
+    entrada del origen), el usuario no se está moviendo a ningún lado nuevo
+    -- se marca 'en_origen', sin gradiente ni 'relativa' (ajuste post-plan:
+    antes esto podía salir 'relativa' si OTRA entrada del origen resultaba
+    ser su relativa, lo cual es cierto musicalmente pero confunde la lectura
+    de "adónde puedo ir" cuando la candidata ya es, ella misma, el lugar
+    donde se está).
+
+    Si no está en el origen, se mide contra la tonalidad del origen con MÁS
+    notas compartidas -- la más cercana de todas (PUNTO 1 del plan: cuando
+    el origen tiene varias tonalidades). Devuelve None si entradas_origen
+    está vacía (no hay referencia todavía, ver procesar_sesion).
     """
+    if any(_misma_tonalidad(entry_candidata, origen) for origen in entradas_origen):
+        return 'en_origen'
+
     mejor = None
     for origen in entradas_origen:
-        if _misma_tonalidad(entry_candidata, origen):
-            continue
         compartidas = _notas_compartidas(entry_candidata, origen)
         if mejor is None or compartidas > mejor[0]:
             mejor = (compartidas, _label_por_compartidas(entry_candidata, origen, compartidas))
@@ -182,13 +190,20 @@ def _nombre_tonalidad(entry):
     return f"{nombre_nota} {sufijo}"
 
 
-def _tonalidad_a_dict(entry, cercania_label=None):
+def _tonalidad_simple(entry):
+    """Para donde_estoy/origen -- 'cercania' no aplica (no son candidatas que
+    se estén comparando contra nada, son el propio estado/referencia)."""
     return {
         'tonalidad': _nombre_tonalidad(entry),
         'modo': entry['modo'],
         'posicion': entry['posicion'],
-        'cercania': cercania_label,
     }
+
+
+def _tonalidad_con_cercania(entry, cercania_label):
+    """Para adonde_puedo_ir -- siempre lleva 'cercania' (puede ser None si
+    todavía no hay origen, ver procesar_sesion)."""
+    return {**_tonalidad_simple(entry), 'cercania': cercania_label}
 
 
 # ---------------------------------------------------------------------------
@@ -295,14 +310,14 @@ def procesar_sesion(acordes_midi):
 
     ventana_final, hubo_modulacion, ventana_previa = _interseccion_secuencial(acordes_pcs)
 
-    donde_estoy = [_tonalidad_a_dict(por_clave[clave]) for clave in sorted(ventana_final)]
+    donde_estoy = [_tonalidad_simple(por_clave[clave]) for clave in sorted(ventana_final)]
 
     origen_entries = [por_clave[clave] for clave in sorted(ventana_previa)] if ventana_previa else []
     pivote_pcs = acordes_pcs[-1] if acordes_pcs else set()
     pivote_miembros = membresia_acorde(pivote_pcs)
 
     adonde_puedo_ir = [
-        _tonalidad_a_dict(entry, _mejor_cercania(entry, origen_entries) if origen_entries else None)
+        _tonalidad_con_cercania(entry, _mejor_cercania(entry, origen_entries) if origen_entries else None)
         for entry in pivote_miembros
     ]
 
@@ -311,5 +326,5 @@ def procesar_sesion(acordes_midi):
         'donde_estoy': donde_estoy,
         'adonde_puedo_ir': adonde_puedo_ir,
         'modulacion': hubo_modulacion,
-        'origen': [_tonalidad_a_dict(e) for e in origen_entries] if origen_entries else [],
+        'origen': [_tonalidad_simple(e) for e in origen_entries],
     }

@@ -2725,6 +2725,32 @@ class CirculoQuintasTests(TestCase):
         self.assertEqual(cq.cercania(do_mayor, fa_sost_mayor), 'lejana')
         self.assertIsNone(cq.cercania(do_mayor, do_mayor))
 
+    def test_candidata_ya_en_el_origen_sale_en_origen_no_relativa(self):
+        """
+        Ajuste post-plan: Fa mayor, tras Do, ya está en el origen (los 7
+        candidatos de Do incluyen a Fa mayor) -- tiene que salir 'en_origen',
+        nunca 'relativa' (aunque otra entrada del origen -- Re menor -- sea
+        efectivamente la relativa de Fa mayor, el usuario no se está
+        moviendo a ningún lado nuevo). El gradiente (vecina/media/lejana) y
+        'relativa' quedan solo para candidatas que NO estaban ya en el
+        origen.
+        """
+        do = [60, 64, 67]
+        fa = [65, 69, 72]
+        r = cq.procesar_sesion([do, fa])
+        por_tonalidad = {e['tonalidad']: e['cercania'] for e in r['adonde_puedo_ir']}
+
+        nombre_fa_mayor = cq._nombre_tonalidad(cq.TABLA_TONALIDADES[cq.POSICIONES_MAYOR.index('F') * 2])
+        self.assertEqual(por_tonalidad[nombre_fa_mayor], 'en_origen')
+
+        # Confirmación cruzada: Fa mayor estaba en el origen de la r1 (tras Do)
+        r1 = cq.procesar_sesion([do])
+        nombres_origen_r1 = {e['tonalidad'] for e in r1['donde_estoy']}
+        self.assertIn(nombre_fa_mayor, nombres_origen_r1)
+
+        # Y una candidata que NO estaba en el origen sigue con gradiente real
+        self.assertIn('vecina', por_tonalidad.values() or [])
+
     def test_secuencia_do_fa_sol_re_modula_en_re(self):
         """
         Ejemplo completo pedido en el plan: Do - Fa - Sol - Re. Los primeros
@@ -2779,3 +2805,114 @@ class CirculoQuintasTests(TestCase):
         self.assertEqual(r['donde_estoy'], [])
         self.assertEqual(r['adonde_puedo_ir'], [])
         self.assertFalse(r['modulacion'])
+
+
+class MidiArmoniaAccesoYEndpointTests(TestCase):
+    """
+    Vista y endpoint del Circulo de Quintas -- primer uso real de
+    pagos.access.tiene_acceso() desde trainer/views.py (ver el hallazgo de
+    gating documentado en CLAUDE.md: ninguna otra vista de trainer lo llama
+    hoy). Cubre: sin Feature creada, con Feature pero sin acceso, y con
+    acceso real via una suscripcion vigente.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(username='armonia_test_user', password='x')
+
+    def _crear_feature(self):
+        from pagos.models import Feature
+        return Feature.objects.create(codigo='armonia', nombre='Circulo de Quintas')
+
+    def _dar_acceso(self, feature):
+        from pagos.models import Plan, Suscripcion
+        from django.utils import timezone
+        import datetime
+        plan = Plan.objects.create(codigo='plan_test_armonia', nombre='Plan de prueba', precio_ars=0, precio_usd=0)
+        plan.features.add(feature)
+        Suscripcion.objects.create(
+            usuario=self.user, plan=plan, proveedor='mercadopago', id_externo='sub_test_armonia',
+            moneda='ARS', precio_pagado=0,
+            fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=30),
+        )
+
+    def test_vista_sin_feature_creada_redirige(self):
+        self.client.force_login(self.user)
+        resp = self.client.get('/midi-trainer/armonia/')
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/midi-trainer/', resp.url)
+
+    def test_vista_con_feature_pero_sin_suscripcion_redirige(self):
+        self._crear_feature()
+        self.client.force_login(self.user)
+        resp = self.client.get('/midi-trainer/armonia/')
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/midi-trainer/', resp.url)
+
+    def test_vista_con_acceso_real_renderiza(self):
+        feature = self._crear_feature()
+        self._dar_acceso(feature)
+        self.client.force_login(self.user)
+        resp = self.client.get('/midi-trainer/armonia/')
+        self.assertEqual(resp.status_code, 200)
+
+    def test_api_sin_login_redirige_a_login(self):
+        resp = self.client.post(
+            '/api/midi/armonia/analizar/', data='{}', content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 302)
+
+    def test_api_sin_acceso_devuelve_403(self):
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            '/api/midi/armonia/analizar/',
+            data=json.dumps({'acordes': [[60, 64, 67]]}),
+            content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_api_get_no_permitido(self):
+        feature = self._crear_feature()
+        self._dar_acceso(feature)
+        self.client.force_login(self.user)
+        resp = self.client.get('/api/midi/armonia/analizar/')
+        self.assertEqual(resp.status_code, 405)
+
+    def test_api_json_invalido(self):
+        feature = self._crear_feature()
+        self._dar_acceso(feature)
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            '/api/midi/armonia/analizar/', data='no es json', content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_api_forma_acordes_invalida(self):
+        feature = self._crear_feature()
+        self._dar_acceso(feature)
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            '/api/midi/armonia/analizar/',
+            data=json.dumps({'acordes': 'no es una lista'}),
+            content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_api_secuencia_do_fa_sol_re_contrato_completo(self):
+        feature = self._crear_feature()
+        self._dar_acceso(feature)
+        self.client.force_login(self.user)
+        acordes = [[60, 64, 67], [65, 69, 72], [67, 71, 74], [62, 66, 69]]
+        resp = self.client.post(
+            '/api/midi/armonia/analizar/',
+            data=json.dumps({'acordes': acordes}),
+            content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data['status'], 'success')
+        for clave in ('acorde_actual', 'donde_estoy', 'adonde_puedo_ir', 'modulacion', 'origen'):
+            self.assertIn(clave, data)
+        self.assertTrue(data['modulacion'])
+        self.assertEqual({e['tonalidad'] for e in data['origen']}, {'Do mayor', 'La menor'})

@@ -68,4 +68,6 @@ urlpatterns = [
     path('midi-trainer/', views.midi_trainer_hub, name='midi_trainer_hub'),
     path('midi-trainer/juego/acordes/', views.midi_game_chords, name='midi_game_chords'),
     path('api/log_midi_game/', views.api_log_midi_game, name='api_log_midi_game'),
+    path('midi-trainer/armonia/', views.midi_armonia, name='midi_armonia'),
+    path('api/midi/armonia/analizar/', views.api_midi_armonia_analizar, name='api_midi_armonia_analizar'),
 ]

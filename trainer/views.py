@@ -5633,3 +5633,78 @@ def api_log_midi_game(request):
         except Exception as e:
             return JsonResponse({'status': 'error', 'message': str(e)}, status=400)
     return JsonResponse({'status': 'error'}, status=400)
+
+
+# Círculo de Quintas interactivo (sección Armonía). Primer uso real de
+# pagos.access.tiene_acceso() desde trainer/views.py -- ver el hallazgo en
+# CLAUDE.md: ninguna otra vista de trainer llama hoy a tiene_acceso(), así
+# que esta Feature tiene que crearse a mano en el admin (codigo='armonia')
+# antes de que cualquier usuario pueda acceder, sea gratis o pago.
+FEATURE_CODIGO_ARMONIA = 'armonia'
+
+
+def _tiene_acceso_armonia(usuario):
+    from pagos.access import tiene_acceso
+    from pagos.models import Feature
+    feature = Feature.objects.filter(codigo=FEATURE_CODIGO_ARMONIA).first()
+    if feature is None:
+        # Feature todavía no creada en el admin -- nadie tiene acceso hasta
+        # que se configure (nunca "abierta por error" mientras falta el paso
+        # operativo), pero sí queda logueado para que se note la omisión.
+        logger.warning(
+            "midi_armonia: no existe Feature(codigo='%s') en la base -- "
+            "nadie tiene acceso hasta crearla en el admin.",
+            FEATURE_CODIGO_ARMONIA,
+        )
+        return False
+    return tiene_acceso(usuario, feature=feature)
+
+
+@login_required
+def midi_armonia(request):
+    if not _tiene_acceso_armonia(request.user):
+        from django.utils.translation import gettext as _trad
+        messages.error(request, _trad("Esta sección requiere un plan con acceso a Armonía."))
+        return redirect('midi_trainer_hub')
+    return render(request, 'trainer/midi_armonia.html')
+
+
+@login_required
+def api_midi_armonia_analizar(request):
+    """
+    Endpoint sin estado (decisión f del plan): el cliente manda la lista
+    COMPLETA de acordes tocados en la sesión (uno por acorde, en orden, como
+    listas de números de nota MIDI) y el servidor recalcula todo desde cero
+    -- nunca se persiste nada de esto. Ver el contrato de datos completo y
+    circulo_quintas.procesar_sesion() para la lógica real.
+    """
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'Método no permitido.'}, status=405)
+
+    if not _tiene_acceso_armonia(request.user):
+        return JsonResponse({'status': 'error', 'message': 'No tenés acceso a esta sección.'}, status=403)
+
+    try:
+        data = json.loads(request.body)
+    except (json.JSONDecodeError, ValueError):
+        return JsonResponse({'status': 'error', 'message': 'JSON inválido.'}, status=400)
+
+    acordes = data.get('acordes')
+    forma_valida = isinstance(acordes, list) and all(
+        isinstance(acorde, list) and all(isinstance(p, int) for p in acorde)
+        for acorde in acordes
+    )
+    if not forma_valida:
+        return JsonResponse({
+            'status': 'error',
+            'message': "'acordes' tiene que ser una lista de listas de números de nota MIDI.",
+        }, status=400)
+
+    try:
+        from .circulo_quintas import procesar_sesion
+        resultado = procesar_sesion(acordes)
+    except Exception as e:
+        logger.warning("api_midi_armonia_analizar: error procesando la sesión: %s", e)
+        return JsonResponse({'status': 'error', 'message': 'No se pudo procesar la sesión.'}, status=400)
+
+    return JsonResponse({'status': 'success', **resultado})
