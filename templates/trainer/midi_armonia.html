@@ -1,18 +1,446 @@
 {% extends 'base.html' %}
+{% load static %}
 {% load i18n %}
 {% block title %}{% trans "Círculo de Quintas" %}{% endblock %}
 {% block html_attrs %}data-gabinete-page data-tema-gabinete="oscuro"{% endblock %}
 {% block body_class %}gabinete{% endblock %}
 
+{% block extra_css %}
+<style>
+    /* ============================================================
+       "Gabinete de estudio" -- Círculo de Quintas. Mismo lenguaje visual
+       que el resto de Estudio MIDI (midi_hub.html): panel de conexión con
+       icono de estado, tarjetas .card-gab para los paneles de contenido.
+       El dibujo del círculo en sí (SVG + leyenda) lo arma por completo
+       circulo_quintas.js dentro de #circulo-quintas-svg-wrap -- acá solo
+       va el layout alrededor.
+       ============================================================ */
+    .armonia-gab__estado { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; flex-wrap: wrap; padding: 1.25rem 1.5rem; margin-bottom: 1.75rem; }
+    .armonia-gab__estado-izq { display: flex; align-items: center; gap: 1rem; }
+    .armonia-gab__icono {
+        width: 3rem; height: 3rem; border-radius: 50%; flex-shrink: 0;
+        display: flex; align-items: center; justify-content: center;
+        border: 2px solid; transition: border-color 0.2s ease, color 0.2s ease;
+    }
+    .armonia-gab__icono svg { width: 1.5rem; height: 1.5rem; }
+    .armonia-gab__icono.desconectado { border-color: #b5484a; color: #b5484a; background: color-mix(in srgb, #b5484a 12%, transparent); }
+    .armonia-gab__icono.conectado { border-color: var(--green, #4b6b52); color: var(--green, #4b6b52); background: color-mix(in srgb, var(--green, #4b6b52) 14%, transparent); }
+    .armonia-gab__device { background: var(--bg, var(--surface)); border: 1px solid var(--line-input); border-radius: var(--radius); padding: 0.45rem 0.7rem; font-size: 0.875rem; color: var(--ink); min-width: 220px; }
+
+    .armonia-gab__grid { display: grid; grid-template-columns: 320px 1fr; gap: 1.5rem; align-items: start; }
+    @media (max-width: 820px) { .armonia-gab__grid { grid-template-columns: 1fr; } }
+
+    .armonia-gab__panel-lateral, .armonia-gab__panel-circulo { padding: 1.5rem; }
+
+    .armonia-gab__acorde-nombre { font-family: var(--font-display); font-weight: 500; font-size: 2.5rem; color: var(--ink); margin: 0.3rem 0; text-align: center; }
+    .armonia-gab__acorde-notas { text-align: center; color: var(--ink-soft); margin: 0 0 1.1rem; }
+
+    .armonia-gab__estado-texto { font-size: 0.875rem; color: var(--ink-soft); text-align: center; min-height: 1.3em; margin: 0 0 1rem; }
+    .armonia-gab__estado-texto.es-error { color: var(--danger, #e0685a); }
+
+    .armonia-gab__banner-modulacion {
+        background: color-mix(in srgb, var(--primary) 16%, transparent);
+        border: 1px solid var(--primary);
+        border-radius: var(--radius);
+        padding: 0.65rem 0.9rem;
+        font-size: 0.8125rem;
+        color: var(--ink);
+        margin-bottom: 1rem;
+        text-align: center;
+    }
+
+    .armonia-gab__origen-linea { font-size: 0.8125rem; color: var(--ink-soft); text-align: center; margin: 0 0 1rem; }
+
+    #circulo-quintas-svg-wrap { min-height: 320px; }
+</style>
+{% endblock %}
+
 {% block content %}
-<div class="envoltorio-gab" style="padding-top: 1.75rem; padding-bottom: 2.5rem;">
+<div id="armonia-page-root" class="envoltorio-gab" style="padding-top: 1.75rem; padding-bottom: 2.5rem;"
+    data-txt-ninguna="{% trans 'Ninguna' %}"
+    data-txt-intervalo="{% trans 'Intervalo' %}"
+    data-txt-nota-simple="{% trans 'Nota simple' %}"
+    data-txt-tocar-tecla="{% trans 'Tocá un acorde en tu teclado para empezar' %}"
+    data-txt-sin-dispositivo="{% trans 'Ningún dispositivo conectado' %}"
+    data-txt-sin-webmidi="{% trans 'Tu navegador no soporta Web MIDI API' %}"
+    data-txt-permiso-denegado="{% trans 'Permiso MIDI denegado' %}"
+    data-txt-necesita-tres-o-cuatro-notas="{% trans 'Sumá o soltá notas: se necesitan 3 o 4 clases de altura distintas para analizar un acorde.' %}"
+    data-txt-cluster-sin-tonalidad="{% trans 'Este acorde no tiene una tonalidad diatónica clara en el círculo.' %}"
+    data-txt-error-red="{% trans 'No se pudo conectar con el servidor. Reintentá en un momento.' %}"
+    data-txt-analizando="{% trans 'Analizando...' %}"
+    data-txt-modulacion="{% trans '¡Modulación! Ese acorde ya no pertenece a la tonalidad anterior.' %}"
+    data-txt-viniendo-de="{% trans 'Viniendo de:' %}"
+    data-txt-reiniciado="{% trans 'Círculo reiniciado.' %}"
+    data-txt-leyenda-actual="{% trans 'Dónde estoy' %}"
+    data-txt-leyenda-en-origen="{% trans 'Ya en el origen (no te moviste)' %}"
+    data-txt-leyenda-relativa="{% trans 'Relativa' %}"
+    data-txt-leyenda-paralela="{% trans 'Paralela' %}"
+    data-txt-leyenda-vecina="{% trans 'Vecina' %}"
+    data-txt-leyenda-media="{% trans 'Media' %}"
+    data-txt-leyenda-lejana="{% trans 'Lejana' %}"
+    data-txt-leyenda-candidata="{% trans 'Posible (sin referencia aún)' %}"
+    data-txt-leyenda-origen="{% trans 'De dónde viniste (si modulaste)' %}"
+    data-txt-titulo-svg="{% trans 'Círculo de quintas' %}">
+
     <a href="{% url 'midi_trainer_hub' %}" class="volver-gab">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
             <path fill-rule="evenodd" d="M9.707 16.707a1 1 0 01-1.414 0l-6-6a1 1 0 010-1.414l6-6a1 1 0 011.414 1.414L5.414 9H17a1 1 0 110 2H5.414l4.293 4.293a1 1 0 010 1.414z" clip-rule="evenodd" />
         </svg>
         {% trans "Volver" %}
     </a>
+
+    <div class="eyebrow-gab" style="margin-bottom: 0.5rem;">{% trans "Armonía" %}</div>
     <h1 style="font-size: clamp(2rem, 4vw, 2.75rem); margin-bottom: 0.5rem;">{% trans "Círculo de Quintas" %}</h1>
-    <p style="color: var(--ink-soft);">{% trans "Esta página todavía está en construcción." %}</p>
+    <p style="color: var(--ink-soft); max-width: 60ch; margin-bottom: 1.75rem;">
+        {% trans "Tocá acordes en tu teclado y mirá en tiempo real en qué tonalidades encajan, y hacia cuáles te podés mover desde ahí." %}
+    </p>
+
+    <!-- Estado de conexión MIDI -->
+    <div class="card-gab armonia-gab__estado">
+        <div class="armonia-gab__estado-izq">
+            <div id="armonia-status-icon" class="armonia-gab__icono desconectado">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+            </div>
+            <div>
+                <h3 style="font-size: 1.1875rem; margin: 0 0 0.4rem;">{% trans "Controlador MIDI" %}</h3>
+                <select id="armonia-device-select" class="armonia-gab__device">
+                    <option>{% trans "Buscando dispositivos..." %}</option>
+                </select>
+            </div>
+        </div>
+        <button id="btn-reiniciar-circulo" class="btn-gab btn-gab--secondary">{% trans "Reiniciar" %}</button>
+    </div>
+
+    <div class="armonia-gab__grid">
+        <!-- Panel lateral: nombre del acorde + estado -->
+        <div class="card-gab armonia-gab__panel-lateral">
+            <div class="eyebrow-gab" style="font-style: normal; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-soft); margin-bottom: 0.9rem; text-align: center;">{% trans "Acorde detectado" %}</div>
+            <h2 id="armonia-acorde-nombre" class="armonia-gab__acorde-nombre">-</h2>
+            <p class="armonia-gab__acorde-notas">{% trans "Notas:" %} <span id="armonia-acorde-notas" style="font-weight: 600; color: var(--ink); font-family: var(--font-body);">{% trans "Ninguna" %}</span></p>
+
+            <div id="armonia-banner-modulacion" class="armonia-gab__banner-modulacion hidden"></div>
+            <p id="armonia-origen-linea" class="armonia-gab__origen-linea hidden"></p>
+            <p id="armonia-estado-texto" class="armonia-gab__estado-texto"></p>
+        </div>
+
+        <!-- Panel principal: el círculo -->
+        <div class="card-gab armonia-gab__panel-circulo">
+            <div id="circulo-quintas-svg-wrap"></div>
+        </div>
+    </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'js/midi_input.js' %}"></script>
+<script src="{% static 'js/circulo_quintas.js' %}"></script>
+<script>
+(function () {
+    // Settle: tiempo sin cambios de notas antes de evaluar si lo que queda
+    // sostenido es un acorde nuevo para registrar (pedido explícito: ~130ms).
+    const SETTLE_MS = 130;
+    const URL_API = '{% url "api_midi_armonia_analizar" %}';
+    const CSRF_TOKEN = '{{ csrf_token }}';
+
+    const root = document.getElementById('armonia-page-root');
+    const i18n = root.dataset;
+    const textosLeyenda = {
+        actual: i18n.txtLeyendaActual,
+        en_origen: i18n.txtLeyendaEnOrigen,
+        relativa: i18n.txtLeyendaRelativa,
+        paralela: i18n.txtLeyendaParalela,
+        vecina: i18n.txtLeyendaVecina,
+        media: i18n.txtLeyendaMedia,
+        lejana: i18n.txtLeyendaLejana,
+        candidata: i18n.txtLeyendaCandidata,
+        origen: i18n.txtLeyendaOrigen,
+        tituloSvg: i18n.txtTituloSvg,
+    };
+
+    const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    function getNoteName(pitch) { return NOTE_NAMES[pitch % 12] + (Math.floor(pitch / 12) - 1); }
+    function getNotePC(pitch) { return NOTE_NAMES[pitch % 12]; }
+
+    const statusIcon = document.getElementById('armonia-status-icon');
+    const deviceSelect = document.getElementById('armonia-device-select');
+    const btnReiniciar = document.getElementById('btn-reiniciar-circulo');
+    const nombreEl = document.getElementById('armonia-acorde-nombre');
+    const notasEl = document.getElementById('armonia-acorde-notas');
+    const estadoTextoEl = document.getElementById('armonia-estado-texto');
+    const bannerModulacionEl = document.getElementById('armonia-banner-modulacion');
+    const origenLineaEl = document.getElementById('armonia-origen-linea');
+    const circuloWrap = document.getElementById('circulo-quintas-svg-wrap');
+
+    const activeNotes = new Set();
+
+    // Historial COMPLETO de la sesión (decisión f del plan): se manda entero
+    // en cada request, el servidor no guarda nada entre llamadas.
+    let historialAcordes = [];
+    // Clave (clases de altura ordenadas, como string) del último acorde
+    // efectivamente registrado -- la regla de registro acordada es 3 o 4
+    // clases de altura distintas Y que difiera de esta clave (ver punto 3
+    // del plan). Se compara por clase de altura, no por notas exactas con
+    // octava: tocar el mismo acorde una octava más arriba no es "otro
+    // acorde" para la lógica de intersección/modulación del círculo, que
+    // ya trabaja en clases de altura (ver circulo_quintas.py).
+    let ultimaClaveRegistrada = null;
+
+    let settleTimer = null;
+    // Numeración de pedidos (punto 3 del pedido): se descarta cualquier
+    // respuesta que no sea la del último pedido disparado, para que una
+    // respuesta tardía no pise datos más nuevos.
+    let numeroPedido = 0;
+
+    function limpiarEstadoTexto() {
+        estadoTextoEl.textContent = '';
+        estadoTextoEl.classList.remove('es-error');
+    }
+    function mostrarEstadoNeutro(texto) {
+        estadoTextoEl.textContent = texto;
+        estadoTextoEl.classList.remove('es-error');
+    }
+    function mostrarEstadoError(texto) {
+        estadoTextoEl.textContent = texto;
+        estadoTextoEl.classList.add('es-error');
+    }
+
+    function renderCirculoVacio() {
+        bannerModulacionEl.classList.add('hidden');
+        origenLineaEl.classList.add('hidden');
+        circuloWrap.innerHTML = '';
+    }
+
+    // --- Nombre instantáneo con Tonal.js (requisito 2): se actualiza en
+    // cada note-on/note-off, sin esperar el round-trip al servidor. El
+    // nombre "real" (bass-aware, localizado) que devuelve el backend pisa
+    // a este apenas llega la respuesta del último pedido -- ver
+    // procesarRespuesta().
+    function actualizarNombreInstantaneo() {
+        const sortedPitches = Array.from(activeNotes).sort((a, b) => a - b);
+
+        if (sortedPitches.length === 0) {
+            nombreEl.textContent = '-';
+            notasEl.textContent = i18n.txtNinguna;
+            return;
+        }
+
+        const noteNames = sortedPitches.map(getNoteName);
+        notasEl.textContent = noteNames.join(' - ');
+
+        if (sortedPitches.length < 3) {
+            nombreEl.textContent = sortedPitches.length === 2 ? i18n.txtIntervalo : i18n.txtNotaSimple;
+            return;
+        }
+
+        try {
+            const pcNotes = sortedPitches.map(getNotePC);
+            const detectado = Tonal.Chord.detect(pcNotes);
+            nombreEl.textContent = (detectado && detectado.length > 0) ? detectado[0] : '?';
+        } catch (e) {
+            console.error('Tonal error', e);
+        }
+    }
+
+    function claveDeClasesDeAltura(pitches) {
+        const pcs = Array.from(new Set(pitches.map(p => p % 12))).sort((a, b) => a - b);
+        return { pcs: pcs, clave: pcs.join(',') };
+    }
+
+    function programarEvaluacion() {
+        if (settleTimer) clearTimeout(settleTimer);
+        settleTimer = setTimeout(evaluarRegistro, SETTLE_MS);
+    }
+
+    // Regla de registro acordada (punto 3 del plan): 3 o 4 clases de altura
+    // distintas, y que difiera (por clase de altura) del último acorde
+    // efectivamente registrado -- evita registrar un "mismo acorde" dos
+    // veces solo porque el usuario lo sostuvo o lo re-atacó sin cambiar
+    // nada, lo cual rompería la lógica de intersección secuencial del
+    // círculo (cada entrada de historialAcordes cuenta como un paso nuevo).
+    function evaluarRegistro() {
+        const pitchesActuales = Array.from(activeNotes).sort((a, b) => a - b);
+        const { pcs, clave } = claveDeClasesDeAltura(pitchesActuales);
+
+        if (pcs.length < 3 || pcs.length > 4) {
+            mostrarEstadoNeutro(i18n.txtNecesitaTresOCuatroNotas);
+            return;
+        }
+        if (clave === ultimaClaveRegistrada) {
+            return; // mismo acorde que ya está registrado -- no hay paso nuevo
+        }
+
+        ultimaClaveRegistrada = clave;
+        historialAcordes.push(pitchesActuales);
+        limpiarEstadoTexto();
+        enviarAlBackend();
+    }
+
+    function enviarAlBackend() {
+        numeroPedido += 1;
+        const miPedido = numeroPedido;
+
+        fetch(URL_API, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+            body: JSON.stringify({ acordes: historialAcordes }),
+        })
+            .then(resp => resp.json().then(data => ({ status: resp.status, data: data })))
+            .then(({ status, data }) => {
+                if (miPedido !== numeroPedido) return; // respuesta vieja -- se descarta (requisito 3)
+                if (status !== 200 || data.status !== 'success') {
+                    mostrarEstadoError(i18n.txtErrorRed);
+                    return;
+                }
+                procesarRespuesta(data);
+            })
+            .catch(() => {
+                if (miPedido !== numeroPedido) return;
+                mostrarEstadoError(i18n.txtErrorRed);
+            });
+    }
+
+    function procesarRespuesta(datos) {
+        if (datos.acorde_actual) {
+            nombreEl.textContent = datos.acorde_actual.nombre;
+        }
+
+        if (datos.adonde_puedo_ir.length === 0 && datos.donde_estoy.length === 0) {
+            mostrarEstadoNeutro(i18n.txtClusterSinTonalidad);
+        } else {
+            limpiarEstadoTexto();
+        }
+
+        if (datos.modulacion) {
+            bannerModulacionEl.textContent = i18n.txtModulacion;
+            bannerModulacionEl.classList.remove('hidden');
+        } else {
+            bannerModulacionEl.classList.add('hidden');
+        }
+
+        if (datos.origen.length > 0) {
+            origenLineaEl.textContent = i18n.txtViniendoDe + ' ' + datos.origen.map(e => e.tonalidad).join(', ');
+            origenLineaEl.classList.remove('hidden');
+        } else {
+            origenLineaEl.classList.add('hidden');
+        }
+
+        CirculoQuintas.render(circuloWrap, datos, { textos: textosLeyenda });
+    }
+
+    // Primer pedido con historial vacío: solo para obtener 'posiciones' (la
+    // tabla fija de las 24 entradas localizadas) y poder dibujar el círculo
+    // en blanco antes de que se toque ninguna tecla -- el componente nunca
+    // calcula nombres de nota por su cuenta (ver circulo_quintas.js).
+    function cargarEstadoInicial() {
+        numeroPedido += 1;
+        const miPedido = numeroPedido;
+        fetch(URL_API, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+            body: JSON.stringify({ acordes: [] }),
+        })
+            .then(resp => resp.json().then(data => ({ status: resp.status, data: data })))
+            .then(({ status, data }) => {
+                if (miPedido !== numeroPedido) return;
+                if (status !== 200 || data.status !== 'success') {
+                    mostrarEstadoError(i18n.txtErrorRed);
+                    return;
+                }
+                mostrarEstadoNeutro(i18n.txtTocarTecla);
+                CirculoQuintas.render(circuloWrap, data, { textos: textosLeyenda });
+            })
+            .catch(() => {
+                if (miPedido !== numeroPedido) return;
+                mostrarEstadoError(i18n.txtErrorRed);
+            });
+    }
+
+    function reiniciar() {
+        historialAcordes = [];
+        ultimaClaveRegistrada = null;
+        activeNotes.clear();
+        if (settleTimer) clearTimeout(settleTimer);
+        actualizarNombreInstantaneo();
+        renderCirculoVacio();
+        mostrarEstadoNeutro(i18n.txtReiniciado);
+        cargarEstadoInicial();
+    }
+
+    btnReiniciar.addEventListener('click', reiniciar);
+
+    // --- Conexión MIDI (window.MidiInput -- ver static/js/midi_input.js) ---
+    function actualizarIconoConexion(conectado) {
+        if (conectado) {
+            statusIcon.className = 'armonia-gab__icono conectado';
+            statusIcon.innerHTML = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>';
+        } else {
+            statusIcon.className = 'armonia-gab__icono desconectado';
+            statusIcon.innerHTML = '<svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>';
+        }
+    }
+
+    let samplerLoaded = false;
+    const pianoSampler = new Tone.Sampler({
+        urls: {
+            'A0': 'A0.mp3', 'C1': 'C1.mp3', 'D#1': 'Ds1.mp3', 'F#1': 'Fs1.mp3',
+            'A1': 'A1.mp3', 'C2': 'C2.mp3', 'D#2': 'Ds2.mp3', 'F#2': 'Fs2.mp3',
+            'A2': 'A2.mp3', 'C3': 'C3.mp3', 'D#3': 'Ds3.mp3', 'F#3': 'Fs3.mp3',
+            'A3': 'A3.mp3', 'C4': 'C4.mp3', 'D#4': 'Ds4.mp3', 'F#4': 'Fs4.mp3',
+            'A4': 'A4.mp3', 'C5': 'C5.mp3', 'D#5': 'Ds5.mp3', 'F#5': 'Fs5.mp3',
+            'A5': 'A5.mp3', 'C6': 'C6.mp3', 'D#6': 'Ds6.mp3', 'F#6': 'Fs6.mp3',
+            'A6': 'A6.mp3', 'C7': 'C7.mp3', 'D#7': 'Ds7.mp3', 'F#7': 'Fs7.mp3',
+            'A7': 'A7.mp3', 'C8': 'C8.mp3',
+        },
+        release: 1,
+        baseUrl: 'https://tonejs.github.io/audio/salamander/',
+        onload: () => { samplerLoaded = true; },
+    }).toDestination();
+
+    function onNoteOn(pitch, velocity) {
+        if (Tone.context.state !== 'running') Tone.start();
+        if (samplerLoaded) pianoSampler.triggerAttack(getNoteName(pitch), Tone.context.currentTime, velocity / 127);
+        activeNotes.add(pitch);
+        actualizarNombreInstantaneo();
+        programarEvaluacion();
+    }
+
+    function onNoteOff(pitch) {
+        if (samplerLoaded) pianoSampler.triggerRelease(getNoteName(pitch), Tone.context.currentTime);
+        activeNotes.delete(pitch);
+        actualizarNombreInstantaneo();
+        programarEvaluacion();
+    }
+
+    const midiHandle = MidiInput.conectar({
+        nombreClaveStorage: 'selectedMidiInputId',
+        onSinSoporte: () => {
+            actualizarIconoConexion(false);
+            deviceSelect.innerHTML = '<option>' + i18n.txtSinWebmidi + '</option>';
+        },
+        onPermisoDenegado: () => {
+            actualizarIconoConexion(false);
+            deviceSelect.innerHTML = '<option>' + i18n.txtPermisoDenegado + '</option>';
+        },
+        onDispositivosDisponibles: (dispositivos) => {
+            if (dispositivos.length === 0) {
+                actualizarIconoConexion(false);
+                deviceSelect.innerHTML = '<option>' + i18n.txtSinDispositivo + '</option>';
+                return;
+            }
+            actualizarIconoConexion(true);
+            deviceSelect.innerHTML = dispositivos.map(d => '<option value="' + d.id + '">' + d.name + '</option>').join('');
+        },
+        onNoteOn: onNoteOn,
+        onNoteOff: onNoteOff,
+    });
+
+    // Mismo criterio que biblioteca_play.html: un solo handle de conexión,
+    // el <select> solo mueve el listener de nota al dispositivo elegido
+    // (nunca vuelve a pedir acceso MIDI).
+    deviceSelect.addEventListener('change', (e) => midiHandle.seleccionarDispositivo(e.target.value));
+
+    actualizarNombreInstantaneo();
+    cargarEstadoInicial();
+})();
+</script>
 {% endblock %}

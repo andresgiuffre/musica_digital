@@ -2806,6 +2806,24 @@ class CirculoQuintasTests(TestCase):
         self.assertEqual(r['adonde_puedo_ir'], [])
         self.assertFalse(r['modulacion'])
 
+    def test_posiciones_trae_las_24_entradas_fijas_siempre(self):
+        """
+        'posiciones' (agregado para que circulo_quintas.js pueda rotular el
+        circulo sin calcular nombres de nota por su cuenta -- ver CLAUDE.md,
+        seccion Circulo de Quintas) tiene que traer las 24 entradas (12
+        posiciones x 2 modos) completas, con nombre, SIEMPRE -- incluso con
+        la sesion vacia, porque es la tabla fija, no depende de los acordes
+        tocados.
+        """
+        r = cq.procesar_sesion([])
+        self.assertEqual(len(r['posiciones']), 24)
+        claves = {(e['posicion'], e['modo']) for e in r['posiciones']}
+        self.assertEqual(claves, {(p, m) for p in range(12) for m in ('mayor', 'menor')})
+        self.assertTrue(all(e['tonalidad'] for e in r['posiciones']))
+
+        r2 = cq.procesar_sesion([[60, 64, 67], [65, 69, 72], [67, 71, 74], [62, 66, 69]])
+        self.assertEqual(r2['posiciones'], r['posiciones'])
+
 
 class MidiArmoniaAccesoYEndpointTests(TestCase):
     """
@@ -2912,7 +2930,8 @@ class MidiArmoniaAccesoYEndpointTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data['status'], 'success')
-        for clave in ('acorde_actual', 'donde_estoy', 'adonde_puedo_ir', 'modulacion', 'origen'):
+        for clave in ('acorde_actual', 'donde_estoy', 'adonde_puedo_ir', 'modulacion', 'origen', 'posiciones'):
             self.assertIn(clave, data)
         self.assertTrue(data['modulacion'])
         self.assertEqual({e['tonalidad'] for e in data['origen']}, {'Do mayor', 'La menor'})
+        self.assertEqual(len(data['posiciones']), 24)

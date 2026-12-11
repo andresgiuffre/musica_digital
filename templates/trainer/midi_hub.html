@@ -131,6 +131,21 @@
                 <span class="midi-gab__tile-badge">{% trans "Jugar" %}</span>
             </a>
 
+            <!-- Círculo de Quintas: sección Armonía, gateada por Feature('armonia')
+                 (ver _tiene_acceso_armonia en views.py) -- el tile siempre se
+                 muestra; quien no tenga acceso es redirigido con un mensaje al
+                 entrar, no se oculta el tile por su cuenta acá (misma decisión
+                 que el resto de las puertas de acceso del sitio, que resuelven
+                 en la vista, no en la plantilla). -->
+            <a href="{% url 'midi_armonia' %}" class="midi-gab__tile">
+                <div class="midi-gab__tile-icono">
+                    <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+                </div>
+                <h3>{% trans "Círculo de Quintas" %}</h3>
+                <p>{% trans "Tocá acordes y mirá en tiempo real en qué tonalidades encajan y hacia dónde te podés mover." %}</p>
+                <span class="midi-gab__tile-badge">{% trans "Jugar" %}</span>
+            </a>
+
             <div class="midi-gab__tile disabled">
                 <div class="midi-gab__tile-icono" style="background: var(--line-soft); color: var(--ink-soft);">
                     <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>

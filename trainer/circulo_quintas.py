@@ -300,7 +300,19 @@ def procesar_sesion(acordes_midi):
     estado -- se recalcula todo desde cero en cada llamada.
 
     Devuelve el dict de respuesta completo: acorde_actual, donde_estoy,
-    adonde_puedo_ir, modulacion, origen.
+    adonde_puedo_ir, modulacion, origen, posiciones.
+
+    'posiciones' es agregado para la página/el componente del círculo
+    (circulo_quintas.js): las 24 entradas FIJAS del círculo (12 posiciones x
+    2 modos), ya con nombre localizado, para que el frontend pueda rotular
+    las 24 posiciones del dibujo aunque la mayoría no esté iluminada en un
+    momento dado -- sin esto, el componente tendría que calcular nombres de
+    nota por su cuenta para las posiciones no resaltadas, lo cual viola la
+    restricción de arquitectura del plan (el frontend nunca computa teoría
+    musical, solo dibuja lo que ya viene resuelto). Es estático por request
+    (no depende de los acordes tocados) pero se devuelve en cada respuesta
+    para que el cliente nunca tenga que cachear/adivinar esta tabla por su
+    cuenta.
     """
     por_clave = {(e['posicion'], e['modo']): e for e in TABLA_TONALIDADES}
     acordes_pcs = [{p % 12 for p in acorde} for acorde in acordes_midi]
@@ -327,4 +339,5 @@ def procesar_sesion(acordes_midi):
         'adonde_puedo_ir': adonde_puedo_ir,
         'modulacion': hubo_modulacion,
         'origen': [_tonalidad_simple(e) for e in origen_entries],
+        'posiciones': [_tonalidad_simple(e) for e in TABLA_TONALIDADES],
     }
