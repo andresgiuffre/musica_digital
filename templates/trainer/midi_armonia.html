@@ -50,6 +50,7 @@
     }
 
     .armonia-gab__origen-linea { font-size: 0.8125rem; color: var(--ink-soft); text-align: center; margin: 0 0 1rem; }
+    .armonia-gab__referencia-linea { font-size: 0.8125rem; color: #f0b438; text-align: center; margin: 0 0 1rem; }
 
     #circulo-quintas-svg-wrap { min-height: 320px; }
 </style>
@@ -71,16 +72,22 @@
     data-txt-modulacion="{% trans '¡Modulación! Ese acorde ya no pertenece a la tonalidad anterior.' %}"
     data-txt-viniendo-de="{% trans 'Viniendo de:' %}"
     data-txt-reiniciado="{% trans 'Círculo reiniciado.' %}"
-    data-txt-leyenda-actual="{% trans 'Dónde estoy' %}"
-    data-txt-leyenda-en-origen="{% trans 'Ya en el origen (no te moviste)' %}"
+    data-txt-leyenda-actual="{% trans 'Dónde estoy (funciona en)' %}"
+    data-txt-leyenda-candidata="{% trans 'Adónde puedo ir (funciona en)' %}"
+    data-txt-leyenda-origen="{% trans 'De dónde vine (si modulé)' %}"
+    data-txt-leyenda-tonica="{% trans 'Tonalidad de referencia (click para elegir)' %}"
     data-txt-leyenda-relativa="{% trans 'Relativa' %}"
+    data-txt-leyenda-dominante="{% trans 'Dominante (V)' %}"
+    data-txt-leyenda-subdominante="{% trans 'Subdominante (IV)' %}"
+    data-txt-leyenda-relativa-dominante="{% trans 'Relativa de la dominante' %}"
+    data-txt-leyenda-relativa-subdominante="{% trans 'Relativa de la subdominante' %}"
     data-txt-leyenda-paralela="{% trans 'Paralela' %}"
-    data-txt-leyenda-vecina="{% trans 'Vecina' %}"
-    data-txt-leyenda-media="{% trans 'Media' %}"
-    data-txt-leyenda-lejana="{% trans 'Lejana' %}"
-    data-txt-leyenda-candidata="{% trans 'Posible (sin referencia aún)' %}"
-    data-txt-leyenda-origen="{% trans 'De dónde viniste (si modulaste)' %}"
-    data-txt-leyenda-caption="{% trans 'Cada posición del círculo tiene un color fijo propio; estos ejemplos muestran el ESTADO (brillo, borde y resplandor), no el color real de cada tonalidad.' %}"
+    data-txt-leyenda-mediantica="{% trans 'Mediántica cromática' %}"
+    data-txt-leyenda-caption="{% trans 'Cada posición del círculo tiene un color fijo propio; el brillo/borde/resplandor muestra en qué tonalidades funciona el acorde, y el anillo con insignia muestra las relaciones desde la tonalidad de referencia (click en cualquier sector para elegirla).' %}"
+    data-txt-referencia-prefijo="{% trans 'Referencia:' %}"
+    data-txt-referencia-automatica="{% trans '(automática)' %}"
+    data-txt-referencia-elegida="{% trans '(elegida)' %}"
+    data-txt-elegir-referencia-aria="{% trans 'Elegir {tonalidad} como tonalidad de referencia' %}"
     data-txt-titulo-svg="{% trans 'Círculo de quintas' %}">
 
     <a href="{% url 'midi_trainer_hub' %}" class="volver-gab">
@@ -121,6 +128,7 @@
 
             <div id="armonia-banner-modulacion" class="armonia-gab__banner-modulacion hidden"></div>
             <p id="armonia-origen-linea" class="armonia-gab__origen-linea hidden"></p>
+            <p id="armonia-referencia-linea" class="armonia-gab__referencia-linea hidden"></p>
             <p id="armonia-estado-texto" class="armonia-gab__estado-texto"></p>
         </div>
 
@@ -147,18 +155,30 @@
     const i18n = root.dataset;
     const textosLeyenda = {
         actual: i18n.txtLeyendaActual,
-        en_origen: i18n.txtLeyendaEnOrigen,
-        relativa: i18n.txtLeyendaRelativa,
-        paralela: i18n.txtLeyendaParalela,
-        vecina: i18n.txtLeyendaVecina,
-        media: i18n.txtLeyendaMedia,
-        lejana: i18n.txtLeyendaLejana,
         candidata: i18n.txtLeyendaCandidata,
         origen: i18n.txtLeyendaOrigen,
+        tonica: i18n.txtLeyendaTonica,
+        relativa: i18n.txtLeyendaRelativa,
+        dominante: i18n.txtLeyendaDominante,
+        subdominante: i18n.txtLeyendaSubdominante,
+        relativa_dominante: i18n.txtLeyendaRelativaDominante,
+        relativa_subdominante: i18n.txtLeyendaRelativaSubdominante,
+        paralela: i18n.txtLeyendaParalela,
+        mediantica: i18n.txtLeyendaMediantica,
         leyendaCaption: i18n.txtLeyendaCaption,
         vieneDe: i18n.txtViniendoDe,
         tituloSvg: i18n.txtTituloSvg,
+        referenciaPrefijo: i18n.txtReferenciaPrefijo,
+        referenciaAutomatica: i18n.txtReferenciaAutomatica,
+        referenciaElegida: i18n.txtReferenciaElegida,
+        elegirReferenciaAria: i18n.txtElegirReferenciaAria,
     };
+    // Opciones completas para CirculoQuintas.render() -- 'onElegirReferencia'
+    // va aparte de 'textos' (no es un texto, es el callback que el
+    // componente puro reenvía en cada click/Enter/Espacio sobre un sector,
+    // ver circulo_quintas.js). Un solo objeto reusado en cada llamada a
+    // render() en vez de reconstruirlo cada vez.
+    const opcionesCirculo = { textos: textosLeyenda, onElegirReferencia: elegirTonicaReferencia };
 
     const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
     function getNoteName(pitch) { return NOTE_NAMES[pitch % 12] + (Math.floor(pitch / 12) - 1); }
@@ -172,9 +192,17 @@
     const estadoTextoEl = document.getElementById('armonia-estado-texto');
     const bannerModulacionEl = document.getElementById('armonia-banner-modulacion');
     const origenLineaEl = document.getElementById('armonia-origen-linea');
+    const referenciaLineaEl = document.getElementById('armonia-referencia-linea');
     const circuloWrap = document.getElementById('circulo-quintas-svg-wrap');
 
     const activeNotes = new Set();
+
+    // Tónica de referencia de la CAPA 2 (relaciones), elegida por click en
+    // el círculo -- ver elegirTonicaReferencia más abajo. null = todavía
+    // sin elegir (el servidor aplica el valor por defecto, ver
+    // circulo_quintas.resolver_tonica_referencia). Sin estado en el
+    // servidor: se manda en cada POST, igual que historialAcordes.
+    let tonicaReferenciaCliente = null;
 
     // Historial COMPLETO de la sesión (decisión f del plan): se manda entero
     // en cada request, el servidor no guarda nada entre llamadas.
@@ -208,9 +236,28 @@
     }
 
     function renderCirculoVacio() {
+        // NO se usa circuloWrap.innerHTML = '' acá: circulo_quintas.js cachea
+        // su estructura persistente por contenedor en un WeakMap (para poder
+        // animar las transiciones, ver ese archivo) -- vaciar el contenedor
+        // a mano deja ese estado cacheado apuntando a nodos ya desconectados
+        // del DOM, y el círculo nunca volvería a aparecer (bug real,
+        // encontrado al revisar este flujo, no solo una limpieza cosmética).
+        // El reseteo visual completo lo hace cargarEstadoInicial() de abajo,
+        // llamando a CirculoQuintas.render() con todo vacío -- eso sí
+        // actualiza la estructura existente in-place en vez de destruirla.
         bannerModulacionEl.classList.add('hidden');
         origenLineaEl.classList.add('hidden');
-        circuloWrap.innerHTML = '';
+        referenciaLineaEl.classList.add('hidden');
+    }
+
+    // Callback que circulo_quintas.js reenvía al click/Enter/Espacio sobre
+    // cualquiera de los 24 sectores (ver opciones.onElegirReferencia) -- el
+    // componente puro no decide qué significa elegir una referencia, solo
+    // avisa qué sector se clickeó. Re-manda el historial actual (sin
+    // cambios) con la nueva referencia para recalcular 'relaciones'.
+    function elegirTonicaReferencia(posicion, modo) {
+        tonicaReferenciaCliente = { posicion: posicion, modo: modo };
+        enviarAlBackend();
     }
 
     // --- Nombre instantáneo con Tonal.js (requisito 2): se actualiza en
@@ -285,7 +332,7 @@
         fetch(URL_API, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
-            body: JSON.stringify({ acordes: historialAcordes }),
+            body: JSON.stringify({ acordes: historialAcordes, tonica_referencia: tonicaReferenciaCliente }),
         })
             .then(resp => resp.json().then(data => ({ status: resp.status, data: data })))
             .then(({ status, data }) => {
@@ -327,7 +374,15 @@
             origenLineaEl.classList.add('hidden');
         }
 
-        CirculoQuintas.render(circuloWrap, datos, { textos: textosLeyenda });
+        if (datos.tonica_referencia) {
+            const sufijo = datos.tonica_referencia.por_defecto ? i18n.txtReferenciaAutomatica : i18n.txtReferenciaElegida;
+            referenciaLineaEl.textContent = i18n.txtReferenciaPrefijo + ' ' + datos.tonica_referencia.tonalidad + ' ' + sufijo;
+            referenciaLineaEl.classList.remove('hidden');
+        } else {
+            referenciaLineaEl.classList.add('hidden');
+        }
+
+        CirculoQuintas.render(circuloWrap, datos, opcionesCirculo);
     }
 
     // Primer pedido con historial vacío: solo para obtener 'posiciones' (la
@@ -340,7 +395,7 @@
         fetch(URL_API, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
-            body: JSON.stringify({ acordes: [] }),
+            body: JSON.stringify({ acordes: [], tonica_referencia: tonicaReferenciaCliente }),
         })
             .then(resp => resp.json().then(data => ({ status: resp.status, data: data })))
             .then(({ status, data }) => {
@@ -350,7 +405,7 @@
                     return;
                 }
                 mostrarEstadoNeutro(i18n.txtTocarTecla);
-                CirculoQuintas.render(circuloWrap, data, { textos: textosLeyenda });
+                CirculoQuintas.render(circuloWrap, data, opcionesCirculo);
             })
             .catch(() => {
                 if (miPedido !== numeroPedido) return;
@@ -361,6 +416,7 @@
     function reiniciar() {
         historialAcordes = [];
         ultimaClaveRegistrada = null;
+        tonicaReferenciaCliente = null;
         activeNotes.clear();
         if (settleTimer) clearTimeout(settleTimer);
         actualizarNombreInstantaneo();

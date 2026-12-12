@@ -202,7 +202,21 @@ def _tonalidad_simple(entry):
 
 def _tonalidad_con_cercania(entry, cercania_label):
     """Para adonde_puedo_ir -- siempre lleva 'cercania' (puede ser None si
-    todavía no hay origen, ver procesar_sesion)."""
+    todavía no hay origen, ver procesar_sesion).
+
+    DEAD CODE desde la CAPA 2 (relaciones desde una tonalidad de
+    referencia, ver relaciones_desde_tonica/procesar_sesion más abajo): el
+    contrato ya no manda 'cercania' en adonde_puedo_ir -- CAPA 1 se dibuja
+    con brillo/resplandor uniformes, sin gradiente (pedido explícito). Esta
+    función, cercania(), _mejor_cercania(), _label_por_compartidas() y
+    _notas_compartidas()/_misma_tonalidad() ya no tienen ningún llamador
+    real fuera de los tests (confirmado por grep en todo el proyecto) --
+    se dejan sin borrar a propósito, para que el usuario confirme antes de
+    eliminarlas (y sus tests: test_cercania_vecina_relativa_paralela_lejana,
+    partes de test_candidata_ya_en_el_origen_sale_en_origen_no_relativa,
+    test_primer_acorde_de_la_sesion_no_tiene_gradiente_de_cercania), en vez
+    de borrarlas en silencio.
+    """
     return {**_tonalidad_simple(entry), 'cercania': cercania_label}
 
 
@@ -254,6 +268,125 @@ def identificar_acorde(pitches_midi):
 
 
 # ---------------------------------------------------------------------------
+# CAPA 2: relaciones desde una tonalidad de referencia (elegida por click, o
+# por defecto a partir del primer acorde de la sesión). A diferencia de
+# membresia_acorde/cercania (CAPA 1, "funciona en"), esto nunca depende de
+# qué se tocó salvo para el valor por defecto -- son relaciones teóricas
+# FIJAS entre tonalidades del círculo, no una medida de intersección.
+# ---------------------------------------------------------------------------
+
+# Offsets (en posiciones del círculo, sentido de quintas) de las 4
+# mediánticas cromáticas del mismo modo que la referencia: a distancia de
+# tercera mayor/menor ascendente/descendente. Verificado con music21 contra
+# la aritmética de posiciones (no solo "a ojo") -- ver
+# test_medianticas_y_relativas_contra_music21_no_solo_aritmetica.
+_OFFSETS_MEDIANTICAS = (4, 9, 3, 8)
+
+# Calidades de acorde (ver _PATRONES_CALIDAD) que identificar_acorde puede
+# devolver y que leen inequívocamente como "tríada mayor/menor" para elegir
+# la tónica de referencia por defecto -- ninguna tétrada (Maj7/7/m7/6/m6/
+# etc.) cuenta: 'mayor'/'menor' son, literalmente, los dos únicos valores de
+# _PATRONES_CALIDAD con 3 notas; una tétrada que dobla una clase de altura
+# en otra octava SÍ puede leer como 'mayor'/'menor' igual (identificar_acorde
+# ya es bass-aware e ignora duplicados de octava), así que esto cubre tanto
+# "tríada" como "tétrada que en los hechos es una tríada doblada" -- pero
+# deliberadamente NO extiende el valor por defecto a 7mas/6tas reales
+# (Maj7/7/m7/6/m6), que si bien "suenan" mayor/menor no son ninguna de las
+# dos calidades exactas del plan ("tríada o tétrada mayor o menor"). Marcado
+# como lectura propia del pedido, no verificado con el usuario.
+_MODOS_POR_CALIDAD = {'mayor': 'mayor', 'menor': 'menor'}
+
+
+def _tonica_por_defecto(acordes_midi):
+    """
+    Decisión (b) del plan: si no hay tónica de referencia elegida por click,
+    se usa la fundamental+modo del PRIMER acorde de la sesión -- solo si esa
+    calidad es, literalmente, 'mayor' o 'menor' (ver _MODOS_POR_CALIDAD).
+    Cualquier otra calidad (séptima, disminuido, aumentado, sin calidad
+    reconocida) no tiene tónica de referencia por defecto -- devuelve None,
+    igual que "sin click todavía" (ver procesar_sesion).
+    """
+    if not acordes_midi or not acordes_midi[0]:
+        return None
+
+    primer_acorde = identificar_acorde(acordes_midi[0])
+    if not primer_acorde:
+        return None
+
+    nombre = primer_acorde['nombre']
+    modo = None
+    for calidad, modo_de_calidad in _MODOS_POR_CALIDAD.items():
+        if nombre.endswith(' ' + calidad):
+            modo = modo_de_calidad
+            break
+    if modo is None:
+        return None
+
+    bajo_pc = min(acordes_midi[0]) % 12
+    for entry in TABLA_TONALIDADES:
+        if entry['modo'] == modo and entry['tonica_pc'] == bajo_pc:
+            return entry
+    return None  # defensivo -- TABLA_TONALIDADES siempre cubre los 12 pcs de cada modo
+
+
+def resolver_tonica_referencia(acordes_midi, tonica_referencia_cliente):
+    """
+    tonica_referencia_cliente: None, o {'posicion': 0-11, 'modo': 'mayor'|
+    'menor'} ya validado por la vista (ver api_midi_armonia_analizar).
+    Devuelve (entry de TABLA_TONALIDADES o None, por_defecto: bool).
+    """
+    if tonica_referencia_cliente is not None:
+        por_clave = {(e['posicion'], e['modo']): e for e in TABLA_TONALIDADES}
+        clave = (tonica_referencia_cliente['posicion'], tonica_referencia_cliente['modo'])
+        return por_clave[clave], False
+    return _tonica_por_defecto(acordes_midi), True
+
+
+def relaciones_desde_tonica(entry_referencia):
+    """
+    entry_referencia: una entrada de TABLA_TONALIDADES -- la tónica de
+    referencia ya resuelta (ver resolver_tonica_referencia). Devuelve la
+    lista de relaciones del plan, cada una {tonalidad, modo, posicion,
+    relacion}: 'tonica' (la elegida), 'relativa' (mismo posición, modo
+    opuesto), 'dominante'/'subdominante' (posición ±1, mismo modo),
+    'relativa_dominante'/'relativa_subdominante' (posición ±1, modo
+    opuesto), 'paralela' (misma tónica real, modo opuesto -- offset +9 si la
+    referencia es mayor, +3 si es menor, ver el plan) y 4 'mediantica'
+    (offsets fijos, mismo modo que la referencia -- ver _OFFSETS_MEDIANTICAS).
+
+    Todos los offsets son mod 12 -- ver test_wrap_around_modulo_12_con_referencia_lejana
+    para el caso de una referencia lejos de Do.
+    """
+    p = entry_referencia['posicion']
+    m = entry_referencia['modo']
+    opuesto = 'menor' if m == 'mayor' else 'mayor'
+    por_clave = {(e['posicion'], e['modo']): e for e in TABLA_TONALIDADES}
+
+    relaciones = []
+
+    def agregar(posicion, modo, relacion):
+        entry = por_clave[(posicion % 12, modo)]
+        relaciones.append({**_tonalidad_simple(entry), 'relacion': relacion})
+
+    agregar(p, m, 'tonica')
+    agregar(p, opuesto, 'relativa')
+    agregar(p + 1, m, 'dominante')
+    agregar(p - 1, m, 'subdominante')
+    agregar(p + 1, opuesto, 'relativa_dominante')
+    agregar(p - 1, opuesto, 'relativa_subdominante')
+
+    if m == 'mayor':
+        agregar(p + 9, 'menor', 'paralela')
+    else:
+        agregar(p + 3, 'mayor', 'paralela')
+
+    for offset in _OFFSETS_MEDIANTICAS:
+        agregar(p + offset, m, 'mediantica')
+
+    return relaciones
+
+
+# ---------------------------------------------------------------------------
 # Sesión completa: intersección con detección de modulación (punto 1)
 # ---------------------------------------------------------------------------
 
@@ -293,14 +426,21 @@ def _interseccion_secuencial(acordes_pcs):
     return ventana or set(), hubo_modulacion, ventana_previa
 
 
-def procesar_sesion(acordes_midi):
+def procesar_sesion(acordes_midi, tonica_referencia_cliente=None):
     """
     acordes_midi: lista de listas de números de nota MIDI, una por acorde
     tocado en la sesión, en orden (ver contrato de datos, CLAUDE.md). Sin
     estado -- se recalcula todo desde cero en cada llamada.
 
+    tonica_referencia_cliente: None, o {'posicion': 0-11, 'modo': 'mayor'|
+    'menor'} ya validado por la vista -- la tónica de referencia de la CAPA
+    2 (ver resolver_tonica_referencia/relaciones_desde_tonica), elegida por
+    click en el círculo. Si es None, se usa el valor por defecto (primer
+    acorde de la sesión, solo si es tríada mayor o menor).
+
     Devuelve el dict de respuesta completo: acorde_actual, donde_estoy,
-    adonde_puedo_ir, modulacion, origen, posiciones.
+    adonde_puedo_ir, modulacion, origen, posiciones, tonica_referencia,
+    relaciones.
 
     'posiciones' es agregado para la página/el componente del círculo
     (circulo_quintas.js): las 24 entradas FIJAS del círculo (12 posiciones x
@@ -313,6 +453,10 @@ def procesar_sesion(acordes_midi):
     (no depende de los acordes tocados) pero se devuelve en cada respuesta
     para que el cliente nunca tenga que cachear/adivinar esta tabla por su
     cuenta.
+
+    'adonde_puedo_ir' ya NO lleva 'cercania' (CAPA 1 se dibuja con brillo/
+    resplandor uniformes, sin gradiente -- ver _tonalidad_con_cercania más
+    arriba para qué queda muerto por esto).
     """
     por_clave = {(e['posicion'], e['modo']): e for e in TABLA_TONALIDADES}
     acordes_pcs = [{p % 12 for p in acorde} for acorde in acordes_midi]
@@ -328,10 +472,15 @@ def procesar_sesion(acordes_midi):
     pivote_pcs = acordes_pcs[-1] if acordes_pcs else set()
     pivote_miembros = membresia_acorde(pivote_pcs)
 
-    adonde_puedo_ir = [
-        _tonalidad_con_cercania(entry, _mejor_cercania(entry, origen_entries) if origen_entries else None)
-        for entry in pivote_miembros
-    ]
+    adonde_puedo_ir = [_tonalidad_simple(entry) for entry in pivote_miembros]
+
+    tonica_entry, por_defecto = resolver_tonica_referencia(acordes_midi, tonica_referencia_cliente)
+    if tonica_entry is not None:
+        tonica_referencia = {**_tonalidad_simple(tonica_entry), 'por_defecto': por_defecto}
+        relaciones = relaciones_desde_tonica(tonica_entry)
+    else:
+        tonica_referencia = None
+        relaciones = []
 
     return {
         'acorde_actual': acorde_actual,
@@ -340,4 +489,6 @@ def procesar_sesion(acordes_midi):
         'modulacion': hubo_modulacion,
         'origen': [_tonalidad_simple(e) for e in origen_entries],
         'posiciones': [_tonalidad_simple(e) for e in TABLA_TONALIDADES],
+        'tonica_referencia': tonica_referencia,
+        'relaciones': relaciones,
     }

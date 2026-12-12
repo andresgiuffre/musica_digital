@@ -5700,9 +5700,35 @@ def api_midi_armonia_analizar(request):
             'message': "'acordes' tiene que ser una lista de listas de números de nota MIDI.",
         }, status=400)
 
+    # CAPA 2 (relaciones desde una tonalidad de referencia, ver
+    # circulo_quintas.relaciones_desde_tonica): opcional -- el cliente la
+    # manda cuando el usuario clickeó un sector del círculo para elegirla
+    # como referencia (ver CLAUDE.md). Si no viene, el servidor aplica el
+    # valor por defecto (primer acorde de la sesión, si es tríada mayor o
+    # menor) -- nunca se rechaza la request por faltar este campo.
+    tonica_referencia_raw = data.get('tonica_referencia')
+    tonica_referencia_cliente = None
+    if tonica_referencia_raw is not None:
+        posicion_valida = (
+            isinstance(tonica_referencia_raw, dict)
+            and isinstance(tonica_referencia_raw.get('posicion'), int)
+            and not isinstance(tonica_referencia_raw.get('posicion'), bool)
+            and 0 <= tonica_referencia_raw.get('posicion') <= 11
+            and tonica_referencia_raw.get('modo') in ('mayor', 'menor')
+        )
+        if not posicion_valida:
+            return JsonResponse({
+                'status': 'error',
+                'message': "'tonica_referencia' tiene que ser {posicion: 0-11, modo: 'mayor'|'menor'} o no venir.",
+            }, status=400)
+        tonica_referencia_cliente = {
+            'posicion': tonica_referencia_raw['posicion'],
+            'modo': tonica_referencia_raw['modo'],
+        }
+
     try:
         from .circulo_quintas import procesar_sesion
-        resultado = procesar_sesion(acordes)
+        resultado = procesar_sesion(acordes, tonica_referencia_cliente)
     except Exception as e:
         logger.warning("api_midi_armonia_analizar: error procesando la sesión: %s", e)
         return JsonResponse({'status': 'error', 'message': 'No se pudo procesar la sesión.'}, status=400)

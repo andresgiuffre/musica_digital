@@ -2725,31 +2725,32 @@ class CirculoQuintasTests(TestCase):
         self.assertEqual(cq.cercania(do_mayor, fa_sost_mayor), 'lejana')
         self.assertIsNone(cq.cercania(do_mayor, do_mayor))
 
-    def test_candidata_ya_en_el_origen_sale_en_origen_no_relativa(self):
+    def test_mejor_cercania_distingue_en_origen_de_gradiente_real(self):
         """
-        Ajuste post-plan: Fa mayor, tras Do, ya está en el origen (los 7
-        candidatos de Do incluyen a Fa mayor) -- tiene que salir 'en_origen',
-        nunca 'relativa' (aunque otra entrada del origen -- Re menor -- sea
-        efectivamente la relativa de Fa mayor, el usuario no se está
-        moviendo a ningún lado nuevo). El gradiente (vecina/media/lejana) y
-        'relativa' quedan solo para candidatas que NO estaban ya en el
-        origen.
+        Reemplaza a test_candidata_ya_en_el_origen_sale_en_origen_no_relativa
+        (nombre e intención originales, ver git history): 'adonde_puedo_ir'
+        ya no lleva 'cercania' en el contrato de procesar_sesion (CAPA 1 es
+        uniforme ahora -- ver _tonalidad_con_cercania), así que esta
+        cobertura pasa a llamar directo a la función pura (que sigue
+        existiendo, sin llamador real, ver nota de código muerto). Fa mayor,
+        tras Do, ya está en el origen (los candidatos de Do incluyen a Fa
+        mayor) -- tiene que salir 'en_origen', nunca 'relativa' (aunque otra
+        entrada del origen sea efectivamente la relativa de Fa mayor, el
+        usuario no se está moviendo a ningún lado nuevo). El gradiente
+        (vecina/media/lejana) queda solo para candidatas que NO estaban ya
+        en el origen.
         """
-        do = [60, 64, 67]
-        fa = [65, 69, 72]
-        r = cq.procesar_sesion([do, fa])
-        por_tonalidad = {e['tonalidad']: e['cercania'] for e in r['adonde_puedo_ir']}
+        origen_entries = cq.membresia_acorde({0, 4, 7})  # tras tocar Do mayor
+        candidatos_fa = cq.membresia_acorde({5, 9, 0})  # tras tocar Fa mayor (pivote)
 
-        nombre_fa_mayor = cq._nombre_tonalidad(cq.TABLA_TONALIDADES[cq.POSICIONES_MAYOR.index('F') * 2])
-        self.assertEqual(por_tonalidad[nombre_fa_mayor], 'en_origen')
-
-        # Confirmación cruzada: Fa mayor estaba en el origen de la r1 (tras Do)
-        r1 = cq.procesar_sesion([do])
-        nombres_origen_r1 = {e['tonalidad'] for e in r1['donde_estoy']}
-        self.assertIn(nombre_fa_mayor, nombres_origen_r1)
+        por_clave = {(e['posicion'], e['modo']): e for e in cq.TABLA_TONALIDADES}
+        fa_mayor = por_clave[(cq.POSICIONES_MAYOR.index('F'), 'mayor')]
+        self.assertIn(fa_mayor, candidatos_fa)
+        self.assertEqual(cq._mejor_cercania(fa_mayor, origen_entries), 'en_origen')
 
         # Y una candidata que NO estaba en el origen sigue con gradiente real
-        self.assertIn('vecina', por_tonalidad.values() or [])
+        resultados = [cq._mejor_cercania(c, origen_entries) for c in candidatos_fa]
+        self.assertIn('vecina', resultados)
 
     def test_secuencia_do_fa_sol_re_modula_en_re(self):
         """
@@ -2789,15 +2790,14 @@ class CirculoQuintasTests(TestCase):
             {e['tonalidad'] for e in r4['donde_estoy']},
             {cq._nombre_tonalidad(m) for m in membresia_re},
         )
-        self.assertTrue(all(e['cercania'] is not None for e in r4['adonde_puedo_ir']))
 
-    def test_primer_acorde_de_la_sesion_no_tiene_gradiente_de_cercania(self):
-        """Con un solo acorde todavia no hay 'origen' -- el gradiente de
-        cercania no se puede mostrar (cercania: None en todas las
-        entradas), tal como se definio en el plan."""
+    def test_primer_acorde_de_la_sesion_no_tiene_origen_ni_cercania(self):
+        """Con un solo acorde todavia no hay 'origen'. 'adonde_puedo_ir' ya
+        no lleva 'cercania' en absoluto (CAPA 1 es uniforme ahora -- ver
+        _tonalidad_con_cercania)."""
         r = cq.procesar_sesion([[60, 64, 67]])
-        self.assertTrue(all(e['cercania'] is None for e in r['adonde_puedo_ir']))
         self.assertEqual(r['origen'], [])
+        self.assertTrue(all('cercania' not in e for e in r['adonde_puedo_ir']))
 
     def test_procesar_sesion_vacia_no_rompe(self):
         r = cq.procesar_sesion([])
@@ -2823,6 +2823,148 @@ class CirculoQuintasTests(TestCase):
 
         r2 = cq.procesar_sesion([[60, 64, 67], [65, 69, 72], [67, 71, 74], [62, 66, 69]])
         self.assertEqual(r2['posiciones'], r['posiciones'])
+
+
+class CirculoQuintasRelacionesCapaDosTests(TestCase):
+    """
+    CAPA 2 del plan de rediseño: relaciones teóricas fijas desde una
+    tonalidad de referencia (elegida por click, o por defecto a partir del
+    primer acorde de la sesión) -- independiente de la intersección/origen
+    de CAPA 1. Ver relaciones_desde_tonica/resolver_tonica_referencia/
+    _tonica_por_defecto en circulo_quintas.py.
+    """
+
+    def _por_relacion(self, relaciones):
+        return {r['relacion']: r['tonalidad'] for r in relaciones}
+
+    def test_referencia_do_mayor_relaciones_exigidas_por_el_plan(self):
+        por_clave = {(e['posicion'], e['modo']): e for e in cq.TABLA_TONALIDADES}
+        do_mayor = por_clave[(cq.POSICIONES_MAYOR.index('C'), 'mayor')]
+        rel = self._por_relacion(cq.relaciones_desde_tonica(do_mayor))
+
+        self.assertEqual(rel['relativa'], 'La menor')
+        self.assertEqual(rel['dominante'], 'Sol mayor')
+        self.assertEqual(rel['subdominante'], 'Fa mayor')
+        self.assertEqual(rel['paralela'], 'Do menor')
+        medianticas = {r['tonalidad'] for r in cq.relaciones_desde_tonica(do_mayor) if r['relacion'] == 'mediantica'}
+        self.assertEqual(medianticas, {'Mi mayor', 'Mi♭ mayor', 'La mayor', 'La♭ mayor'})
+
+    def test_referencia_la_menor_relaciones_exigidas_por_el_plan(self):
+        por_clave = {(e['posicion'], e['modo']): e for e in cq.TABLA_TONALIDADES}
+        la_menor = por_clave[(cq.POSICIONES_MENOR.index('A'), 'menor')]
+        rel = self._por_relacion(cq.relaciones_desde_tonica(la_menor))
+
+        self.assertEqual(rel['paralela'], 'La mayor')
+        medianticas = {r['tonalidad'] for r in cq.relaciones_desde_tonica(la_menor) if r['relacion'] == 'mediantica'}
+        self.assertEqual(
+            medianticas,
+            {'Do♯ menor', 'Do menor', 'Fa♯ menor', 'Fa menor'},
+        )
+
+    def test_wrap_around_modulo_12_con_referencia_lejana(self):
+        """Fa# mayor (posicion 6) esta lejos de Do -- cubre el wrap-around
+        del modulo 12 en todas las direcciones (p+1, p-1, p+8, p+9)."""
+        por_clave = {(e['posicion'], e['modo']): e for e in cq.TABLA_TONALIDADES}
+        fasost_mayor = por_clave[(cq.POSICIONES_MAYOR.index('F#'), 'mayor')]
+        relaciones = cq.relaciones_desde_tonica(fasost_mayor)
+
+        self.assertEqual(len(relaciones), 11)
+        claves = {(r['posicion'], r['modo']) for r in relaciones}
+        self.assertEqual(len(claves), 11, "las 11 relaciones tienen que caer en posiciones distintas")
+        for r in relaciones:
+            self.assertTrue(0 <= r['posicion'] <= 11)
+
+    def test_medianticas_y_relativas_contra_music21_no_solo_aritmetica(self):
+        """No alcanza con comparar contra la misma tabla por índice --
+        verificamos independientemente con music21 (Pitch + Interval, un
+        camino de código separado de _OFFSETS_MEDIANTICAS/TABLA_TONALIDADES)
+        que cada relación es, en semitonos reales, lo que dice ser: una
+        mediántica es una tercera mayor o menor ascendente o descendente
+        (3/4/8/9 semitonos), la dominante/subdominante una quinta justa
+        ascendente/descendente (7/5), la paralela comparte literalmente la
+        tónica, y la relativa es la relación de tercera menor estándar entre
+        mayor y su relativa menor."""
+        import music21
+
+        por_clave = {(e['posicion'], e['modo']): e for e in cq.TABLA_TONALIDADES}
+        referencias = [
+            por_clave[(cq.POSICIONES_MAYOR.index('C'), 'mayor')],
+            por_clave[(cq.POSICIONES_MENOR.index('A'), 'menor')],
+            por_clave[(cq.POSICIONES_MAYOR.index('F#'), 'mayor')],
+        ]
+
+        offsets_esperados = {
+            'tonica': {0},
+            'mediantica': {3, 4, 8, 9},
+            'dominante': {7},
+            'subdominante': {5},
+            'relativa_dominante': {(7 + 3) % 12, (7 + 9) % 12},  # p+1 con modo opuesto
+            'relativa_subdominante': {(5 + 3) % 12, (5 + 9) % 12},
+        }
+
+        for ref in referencias:
+            tonica_pitch = music21.pitch.Pitch(ref['pitch_nombre'])
+            for r in cq.relaciones_desde_tonica(ref):
+                tabla_destino = cq.POSICIONES_MAYOR if r['modo'] == 'mayor' else cq.POSICIONES_MENOR
+                destino_pitch = music21.pitch.Pitch(tabla_destino[r['posicion']])
+                semitonos = music21.interval.Interval(tonica_pitch, destino_pitch).semitones % 12
+
+                if r['relacion'] == 'paralela':
+                    self.assertEqual(destino_pitch.pitchClass, tonica_pitch.pitchClass, r['tonalidad'])
+                elif r['relacion'] == 'relativa':
+                    self.assertIn(semitonos, {3, 9}, r['tonalidad'])
+                else:
+                    self.assertIn(
+                        semitonos, offsets_esperados[r['relacion']],
+                        f"{r['relacion']} -> {r['tonalidad']}: {semitonos} semitonos",
+                    )
+
+    def test_sin_click_y_primer_acorde_no_triadico_da_relaciones_vacias(self):
+        """Sin click (tonica_referencia_cliente=None) y el primer acorde de
+        la sesion no es triada mayor/menor (aca, disminuida) -> sin tonica
+        de referencia por defecto, relaciones vacias."""
+        acorde_disminuido = [60, 63, 66]  # Do disminuido
+        r = cq.procesar_sesion([acorde_disminuido])
+        self.assertIsNone(r['tonica_referencia'])
+        self.assertEqual(r['relaciones'], [])
+
+    def test_sesion_vacia_sin_click_da_relaciones_vacias(self):
+        r = cq.procesar_sesion([])
+        self.assertIsNone(r['tonica_referencia'])
+        self.assertEqual(r['relaciones'], [])
+
+    def test_primer_acorde_triada_mayor_fija_tonica_por_defecto(self):
+        r = cq.procesar_sesion([[60, 64, 67]])  # Do mayor
+        self.assertIsNotNone(r['tonica_referencia'])
+        self.assertEqual(r['tonica_referencia']['tonalidad'], 'Do mayor')
+        self.assertTrue(r['tonica_referencia']['por_defecto'])
+        self.assertEqual(len(r['relaciones']), 11)
+
+    def test_tetrada_que_dobla_octava_sigue_leyendo_como_triada_por_defecto(self):
+        """Do-Mi-Sol-Do (4 notas MIDI, 3 clases de altura) tiene que seguir
+        leyendo como triada de Do mayor para la tonica por defecto --
+        identificar_acorde ya es bass-aware e ignora el duplicado de
+        octava."""
+        r = cq.procesar_sesion([[60, 64, 67, 72]])
+        self.assertIsNotNone(r['tonica_referencia'])
+        self.assertEqual(r['tonica_referencia']['tonalidad'], 'Do mayor')
+
+    def test_click_del_usuario_pisa_el_valor_por_defecto(self):
+        """Primer acorde Do mayor (daria Do mayor por defecto), pero el
+        cliente elige La menor por click -- tiene que usarse La menor, con
+        por_defecto=False."""
+        r = cq.procesar_sesion([[60, 64, 67]], {'posicion': cq.POSICIONES_MENOR.index('A'), 'modo': 'menor'})
+        self.assertEqual(r['tonica_referencia']['tonalidad'], 'La menor')
+        self.assertFalse(r['tonica_referencia']['por_defecto'])
+        self.assertEqual(self._por_relacion(r['relaciones'])['paralela'], 'La mayor')
+
+    def test_click_sin_ningun_acorde_tocado_tambien_funciona(self):
+        """El usuario puede clickear una referencia antes de tocar nada --
+        CAPA 2 no depende de que haya historial."""
+        r = cq.procesar_sesion([], {'posicion': cq.POSICIONES_MAYOR.index('C'), 'modo': 'mayor'})
+        self.assertEqual(r['tonica_referencia']['tonalidad'], 'Do mayor')
+        self.assertFalse(r['tonica_referencia']['por_defecto'])
+        self.assertEqual(r['donde_estoy'], [])
 
 
 class MidiArmoniaAccesoYEndpointTests(TestCase):
@@ -2930,8 +3072,50 @@ class MidiArmoniaAccesoYEndpointTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data['status'], 'success')
-        for clave in ('acorde_actual', 'donde_estoy', 'adonde_puedo_ir', 'modulacion', 'origen', 'posiciones'):
+        for clave in (
+            'acorde_actual', 'donde_estoy', 'adonde_puedo_ir', 'modulacion', 'origen',
+            'posiciones', 'tonica_referencia', 'relaciones',
+        ):
             self.assertIn(clave, data)
         self.assertTrue(data['modulacion'])
         self.assertEqual({e['tonalidad'] for e in data['origen']}, {'Do mayor', 'La menor'})
         self.assertEqual(len(data['posiciones']), 24)
+        self.assertTrue(all('cercania' not in e for e in data['adonde_puedo_ir']))
+        # El primer acorde (Do mayor) fija la tónica de referencia por defecto.
+        self.assertEqual(data['tonica_referencia']['tonalidad'], 'Do mayor')
+        self.assertTrue(data['tonica_referencia']['por_defecto'])
+        self.assertEqual(len(data['relaciones']), 11)
+
+    def test_api_tonica_referencia_del_cliente_se_usa_y_pisa_el_default(self):
+        feature = self._crear_feature()
+        self._dar_acceso(feature)
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            '/api/midi/armonia/analizar/',
+            data=json.dumps({
+                'acordes': [[60, 64, 67]],  # Do mayor -- daria Do mayor por defecto
+                'tonica_referencia': {'posicion': cq.POSICIONES_MENOR.index('A'), 'modo': 'menor'},
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data['tonica_referencia']['tonalidad'], 'La menor')
+        self.assertFalse(data['tonica_referencia']['por_defecto'])
+
+    def test_api_tonica_referencia_con_forma_invalida_devuelve_400(self):
+        feature = self._crear_feature()
+        self._dar_acceso(feature)
+        self.client.force_login(self.user)
+        for referencia_invalida in (
+            {'posicion': 12, 'modo': 'mayor'},
+            {'posicion': 0, 'modo': 'dorico'},
+            {'posicion': 'cero', 'modo': 'mayor'},
+            'no es un dict',
+        ):
+            resp = self.client.post(
+                '/api/midi/armonia/analizar/',
+                data=json.dumps({'acordes': [], 'tonica_referencia': referencia_invalida}),
+                content_type='application/json',
+            )
+            self.assertEqual(resp.status_code, 400, referencia_invalida)
