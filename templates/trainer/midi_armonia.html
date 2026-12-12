@@ -75,18 +75,27 @@
     data-txt-leyenda-actual="{% trans 'Dónde estoy (funciona en)' %}"
     data-txt-leyenda-candidata="{% trans 'Adónde puedo ir (funciona en)' %}"
     data-txt-leyenda-origen="{% trans 'De dónde vine (si modulé)' %}"
-    data-txt-leyenda-tonica="{% trans 'Tonalidad de referencia (click para elegir)' %}"
-    data-txt-leyenda-relativa="{% trans 'Relativa' %}"
+    data-txt-leyenda-tonica="{% trans 'Tónica (T)' %}"
+    data-txt-leyenda-relativa="{% trans 'Relativa (R)' %}"
     data-txt-leyenda-dominante="{% trans 'Dominante (V)' %}"
     data-txt-leyenda-subdominante="{% trans 'Subdominante (IV)' %}"
-    data-txt-leyenda-relativa-dominante="{% trans 'Relativa de la dominante' %}"
-    data-txt-leyenda-relativa-subdominante="{% trans 'Relativa de la subdominante' %}"
-    data-txt-leyenda-paralela="{% trans 'Paralela' %}"
-    data-txt-leyenda-mediantica="{% trans 'Mediántica cromática' %}"
-    data-txt-leyenda-caption="{% trans 'Cada posición del círculo tiene un color fijo propio; el brillo/borde/resplandor muestra en qué tonalidades funciona el acorde, y el anillo con insignia muestra las relaciones desde la tonalidad de referencia (click en cualquier sector para elegirla).' %}"
+    data-txt-leyenda-relativa-dominante="{% trans 'Relativa de la dominante (Rv)' %}"
+    data-txt-leyenda-relativa-subdominante="{% trans 'Relativa de la subdominante (IVr)' %}"
+    data-txt-leyenda-paralela="{% trans 'Paralela (P)' %}"
+    data-txt-leyenda-mediantica="{% trans 'Mediántica cromática (M)' %}"
+    data-txt-leyenda-caption="{% trans 'Cada posición del círculo tiene un color fijo propio; el brillo/borde/resplandor muestra en qué tonalidades funciona el acorde, y el anillo con insignia muestra las relaciones desde la tonalidad de referencia (click o Enter en cualquier sector para elegirla). Tocá una insignia para ver qué significa.' %}"
+    data-txt-ver-mas-relaciones="{% trans 'Ver más relaciones' %}"
+    data-txt-ver-menos-relaciones="{% trans 'Ver menos relaciones' %}"
+    data-txt-desc-tonica="{% trans 'Tu referencia: la tonalidad que tomás como \'casa\'.' %}"
+    data-txt-desc-dominante="{% trans 'Una quinta arriba. Es la que más empuja a volver a casa.' %}"
+    data-txt-desc-subdominante="{% trans 'Una quinta abajo. Suena a alejarse de casa antes de volver.' %}"
+    data-txt-desc-relativa="{% trans 'Usa las mismas notas, pero con otro centro. Cambia el ánimo sin cambiar la armadura.' %}"
+    data-txt-desc-paralela="{% trans 'Misma nota de partida, modo opuesto (mayor o menor). Es un giro de color muy marcado.' %}"
+    data-txt-desc-relativa-dominante="{% trans 'Relativas de la dominante y de la subdominante. Son vecinas muy cercanas.' %}"
+    data-txt-desc-relativa-subdominante="{% trans 'Relativas de la dominante y de la subdominante. Son vecinas muy cercanas.' %}"
+    data-txt-desc-mediantica="{% trans 'Salto de tercera. Comparte una sola nota con tu referencia; suena dramática e inesperada.' %}"
     data-txt-referencia-prefijo="{% trans 'Referencia:' %}"
     data-txt-referencia-automatica="{% trans '(automática)' %}"
-    data-txt-referencia-elegida="{% trans '(elegida)' %}"
     data-txt-elegir-referencia-aria="{% trans 'Elegir {tonalidad} como tonalidad de referencia' %}"
     data-txt-titulo-svg="{% trans 'Círculo de quintas' %}">
 
@@ -168,9 +177,24 @@
         leyendaCaption: i18n.txtLeyendaCaption,
         vieneDe: i18n.txtViniendoDe,
         tituloSvg: i18n.txtTituloSvg,
+        verMasRelaciones: i18n.txtVerMasRelaciones,
+        verMenosRelaciones: i18n.txtVerMenosRelaciones,
+        // Descripciones en español simple de cada insignia de CAPA 2 --
+        // nunca solo hover (en táctil no existe): la leyenda las despliega
+        // con un toque (<details>/<summary>, ver circulo_quintas.js) y
+        // también se usan como <title> SVG para el hover de mouse.
+        descripciones: {
+            tonica: i18n.txtDescTonica,
+            dominante: i18n.txtDescDominante,
+            subdominante: i18n.txtDescSubdominante,
+            relativa: i18n.txtDescRelativa,
+            paralela: i18n.txtDescParalela,
+            relativa_dominante: i18n.txtDescRelativaDominante,
+            relativa_subdominante: i18n.txtDescRelativaSubdominante,
+            mediantica: i18n.txtDescMediantica,
+        },
         referenciaPrefijo: i18n.txtReferenciaPrefijo,
         referenciaAutomatica: i18n.txtReferenciaAutomatica,
-        referenciaElegida: i18n.txtReferenciaElegida,
         elegirReferenciaAria: i18n.txtElegirReferenciaAria,
     };
     // Opciones completas para CirculoQuintas.render() -- 'onElegirReferencia'
@@ -375,8 +399,11 @@
         }
 
         if (datos.tonica_referencia) {
-            const sufijo = datos.tonica_referencia.por_defecto ? i18n.txtReferenciaAutomatica : i18n.txtReferenciaElegida;
-            referenciaLineaEl.textContent = i18n.txtReferenciaPrefijo + ' ' + datos.tonica_referencia.tonalidad + ' ' + sufijo;
+            // Sin la palabra "(automática)" salvo que corresponda (punto 1
+            // y 3 del pulido) -- y sin ningún sufijo cuando fue elegida por
+            // click, la ausencia de sufijo ya comunica eso.
+            const sufijo = datos.tonica_referencia.por_defecto ? ' ' + i18n.txtReferenciaAutomatica : '';
+            referenciaLineaEl.textContent = i18n.txtReferenciaPrefijo + ' ' + datos.tonica_referencia.tonalidad + sufijo;
             referenciaLineaEl.classList.remove('hidden');
         } else {
             referenciaLineaEl.classList.add('hidden');

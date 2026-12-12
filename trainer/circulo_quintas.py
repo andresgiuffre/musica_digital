@@ -245,11 +245,53 @@ _PATRONES_CALIDAD = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Elevación del sector tocado (punto 4 del pedido de pulido): qué sector del
+# círculo "sube" cuando se toca un acorde. Calidades que leen inequívocamente
+# como tríada/tétrada mayor o de dominante (maj7/7/6) elevan modo mayor en la
+# posición de su fundamental; menores (m/m7/m6) elevan modo menor. Disminuido,
+# aumentado y cualquier otra calidad (incluida mMaj7/dim7/m7b5, y "sin
+# calidad" cuando el patrón de intervalos no matchea nada) no elevan nada
+# -- (None, None), sin ambigüedad.
+_CALIDADES_ELEVAN_MAYOR = frozenset({'mayor', 'Maj7', '7', '6'})
+_CALIDADES_ELEVAN_MENOR = frozenset({'menor', 'm7', 'm6'})
+
+# IMPORTANTE -- confirmado explícitamente con el usuario (no es una lectura
+# propia): "la posición de su fundamental" se resuelve con la MISMA
+# convención posicion/modo que ya usa el resto de este módulo
+# (TABLA_TONALIDADES, idéntica a la que ya dibuja el círculo) -- NO con un
+# cálculo genérico de "cuántas quintas desde Do" aplicado por igual a mayor y
+# menor. La diferencia importa: el anillo menor de este círculo indexa por
+# RELATIVA (mismo índice que su mayor relativa, ver POSICIONES_MENOR más
+# arriba), así que la posición de la fundamental de un acorde menor casi
+# nunca coincide con "cuántas quintas desde Do" de esa misma letra -- Re
+# menor eleva la posición 11 (pareja de Fa mayor), no una posición "2"
+# calculada ignorando esa indexación. Se eligió así a propósito, para que el
+# sector que se eleva sea SIEMPRE el mismo sector que ya muestra la etiqueta
+# de esa nota en el anillo correspondiente -- la alternativa (indexar por
+# quintas-desde-Do por igual en ambos modos) elevaría, para CUALQUIER acorde
+# menor, un sector con una etiqueta de nota distinta a la tocada.
+_POSICION_POR_MODO_Y_TONICA = {(e['modo'], e['tonica_pc']): e['posicion'] for e in TABLA_TONALIDADES}
+
+
+def _elevacion_desde_acorde(bajo_pc, calidad):
+    if calidad in _CALIDADES_ELEVAN_MAYOR:
+        modo = 'mayor'
+    elif calidad in _CALIDADES_ELEVAN_MENOR:
+        modo = 'menor'
+    else:
+        return None, None
+    return _POSICION_POR_MODO_Y_TONICA[(modo, bajo_pc)], modo
+
+
 def identificar_acorde(pitches_midi):
     """
     pitches_midi: lista de números de nota MIDI (con octava real, ej. 60 =
     Do4) de las teclas sostenidas. Devuelve {'nombre': str, 'pitch_classes':
-    list[int]} o None si la lista está vacía.
+    list[int], 'posicion': int|None, 'modo': str|None} o None si la lista
+    está vacía. 'posicion'/'modo' son para la elevación del sector tocado
+    (ver _elevacion_desde_acorde) -- None/None si la calidad no es
+    mayor/menor-de-dominante ni menor (disminuido, aumentado, etc.).
     """
     if not pitches_midi:
         return None
@@ -261,9 +303,12 @@ def identificar_acorde(pitches_midi):
     from .views import _a_solfeo
     nombre_raiz = _a_solfeo(bajo.name)
     nombre = f"{nombre_raiz} {calidad}" if calidad else nombre_raiz
+    posicion, modo = _elevacion_desde_acorde(bajo.pitchClass, calidad)
     return {
         'nombre': nombre,
         'pitch_classes': sorted({p.pitchClass for p in pitches}),
+        'posicion': posicion,
+        'modo': modo,
     }
 
 

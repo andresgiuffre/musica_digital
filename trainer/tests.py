@@ -2708,6 +2708,81 @@ class CirculoQuintasTests(TestCase):
     def test_identificar_acorde_vacio(self):
         self.assertIsNone(cq.identificar_acorde([]))
 
+    def _posicion_esperada(self, modo, letra):
+        """Verificación independiente: busca en TABLA_TONALIDADES la
+        posición real donde se dibuja esa letra en ese modo -- no repite la
+        fórmula de _elevacion_desde_acorde, lee la tabla que ya consume el
+        resto del módulo (y el componente de dibujo)."""
+        pc = music21.pitch.Pitch(letra).pitchClass
+        for entry in cq.TABLA_TONALIDADES:
+            if entry['modo'] == modo and entry['tonica_pc'] == pc:
+                return entry['posicion']
+        self.fail('ninguna entrada de TABLA_TONALIDADES matchea ' + modo + '/' + letra)
+
+    def test_elevacion_sol_mayor(self):
+        acorde = cq.identificar_acorde([67, 71, 74])  # G-B-D
+        self.assertEqual(acorde['modo'], 'mayor')
+        self.assertEqual(acorde['posicion'], 1)
+        self.assertEqual(acorde['posicion'], self._posicion_esperada('mayor', 'G'))
+
+    def test_elevacion_re_menor(self):
+        """
+        Confirmado explícitamente con el usuario (no una lectura propia):
+        la posición de elevación de un acorde menor usa la MISMA convención
+        posicion/modo que ya dibuja el círculo (TABLA_TONALIDADES, indexada
+        por relativa) -- no "cuántas quintas desde Do" aplicado por igual a
+        mayor y menor. Re menor eleva la posición 11 (pareja de Fa mayor),
+        NO una posición "2" calculada ignorando esa indexación -- esa
+        alternativa elevaría, para Re menor, el mismo sector que hoy ya
+        muestra la etiqueta "Si" (Si menor), un desajuste visible entre la
+        nota tocada y la nota que lee el sector elevado.
+        """
+        acorde = cq.identificar_acorde([62, 65, 69])  # D-F-A
+        self.assertEqual(acorde['modo'], 'menor')
+        self.assertEqual(acorde['posicion'], 11)
+        self.assertEqual(acorde['posicion'], self._posicion_esperada('menor', 'D'))
+
+    def test_elevacion_sol_septima_dominante_eleva_igual_que_sol_mayor(self):
+        acorde = cq.identificar_acorde([67, 71, 74, 77])  # G-B-D-F (G7)
+        self.assertIn('7', acorde['nombre'])
+        self.assertEqual(acorde['modo'], 'mayor')
+        self.assertEqual(acorde['posicion'], 1)
+
+    def test_elevacion_si_disminuido_no_eleva_nada(self):
+        acorde = cq.identificar_acorde([71, 74, 77])  # B-D-F
+        self.assertIn('disminuido', acorde['nombre'])
+        self.assertIsNone(acorde['posicion'])
+        self.assertIsNone(acorde['modo'])
+
+    def test_elevacion_do_sexta_con_do_abajo(self):
+        acorde = cq.identificar_acorde([60, 64, 67, 69])  # C-E-G-A, grave C
+        self.assertIn('6', acorde['nombre'])
+        self.assertEqual(acorde['modo'], 'mayor')
+        self.assertEqual(acorde['posicion'], 0)
+
+    def test_elevacion_fa_sostenido_mayor_lejos_de_do(self):
+        acorde = cq.identificar_acorde([66, 70, 73])  # F#-A#-C#
+        self.assertEqual(acorde['modo'], 'mayor')
+        self.assertEqual(acorde['posicion'], 6)
+        self.assertEqual(acorde['posicion'], self._posicion_esperada('mayor', 'F#'))
+
+    def test_elevacion_si_bemol_mayor_lejos_de_do(self):
+        acorde = cq.identificar_acorde([70, 74, 77])  # Bb-D-F
+        self.assertEqual(acorde['modo'], 'mayor')
+        self.assertEqual(acorde['posicion'], 10)
+        self.assertEqual(acorde['posicion'], self._posicion_esperada('mayor', 'B-'))
+
+    def test_elevacion_otra_menor_lejos_de_do_contra_tabla(self):
+        acorde = cq.identificar_acorde([61, 64, 68])  # C#-E-G# (Do# menor)
+        self.assertEqual(acorde['modo'], 'menor')
+        self.assertEqual(acorde['posicion'], self._posicion_esperada('menor', 'C#'))
+
+    def test_elevacion_aumentado_y_m7b5_no_elevan_nada(self):
+        aumentado = cq.identificar_acorde([60, 64, 68])  # C-E-G# (aumentado)
+        m7b5 = cq.identificar_acorde([62, 65, 68, 72])  # D-F-Ab-C (Dm7b5)
+        self.assertIsNone(aumentado['posicion'])
+        self.assertIsNone(m7b5['posicion'])
+
     def test_cercania_vecina_relativa_paralela_lejana(self):
         """Decision (d): vecina (6 notas compartidas), relativa (7, misma
         escala), paralela (misma tonica, otro modo, marcado propio pese a

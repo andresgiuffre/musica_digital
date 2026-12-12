@@ -7,34 +7,45 @@
  * fijas del círculo, ya localizadas por el backend) es lo que permite
  * rotular TODAS las posiciones aunque solo unas pocas estén iluminadas.
  *
- * DOS CAPAS independientes, dibujadas por separado (pedido explícito del
- * segundo rediseño):
+ * DOS CAPAS independientes, dibujadas por separado:
  *
  * CAPA 1 ("funciona en"): pivote diatónico + intersección de la sesión
  * (datos.donde_estoy / datos.adonde_puedo_ir / datos.origen / datos.
- * modulacion) -- se dibuja con el relleno/resplandor "rueda de tonos" de
- * cada sector (tono fijo por posición, brillo UNIFORME según el estado:
- * 'actual' > 'candidata' > 'neutral', sin gradiente de cercanía -- ese
- * gradiente vivía antes en 'cercania' dentro de adonde_puedo_ir; el
- * contrato ya no lo manda, ver CLAUDE.md). El contorno punteado blanco de
- * 'origen' es independiente y se combina con cualquier estado.
+ * modulacion) -- brillo/resplandor UNIFORME según el estado: 'actual' >
+ * 'candidata' > 'neutral', sin gradiente de cercanía. El contorno punteado
+ * blanco de 'origen' es independiente y se combina con cualquier estado.
  *
  * CAPA 2 ("relaciones desde una tonalidad de referencia", datos.
  * tonica_referencia / datos.relaciones): un segundo anillo de trazo propio
- * por sector (grosor/patrón de guiones, SIN depender del tono de la capa
- * 1 -- un único color de acento fijo para las 8 relaciones) más una
- * insignia corta (T/R/V/IV/Rv/IVr/P/M), reusando el mismo slot de insignia
- * que antes mostraba R/P de la cercanía (ahora libre, ya que CAPA 1 no
- * tiene insignias). Los 24 sectores son clickeables (mouse Y teclado) para
- * elegir la tonalidad de referencia -- ver opciones.onElegirReferencia más
- * abajo; el componente solo REENVÍA el click/Enter/Espacio, nunca decide
- * qué pasa con él (eso es lógica de la página, no del componente puro).
+ * por sector (grosor/patrón de guiones, color de acento fijo -- nunca el
+ * tono de la capa 1) más una insignia corta (T/R/V/IV/Rv/IVr/P/M). Por
+ * defecto solo se muestran T/V/IV/R/P (pedido: que un alumno sin armonía lo
+ * entienda) -- un interruptor "Ver más relaciones" en la leyenda habilita
+ * también Rv/IVr/M, tanto en el círculo como en la leyenda (ver
+ * RELACIONES_BASICAS/RELACIONES_EXTENDIDAS y estado.mostrarExtendidas más
+ * abajo). Los 24 sectores son clickeables (mouse Y teclado) para elegir la
+ * tonalidad de referencia -- ver opciones.onElegirReferencia más abajo; el
+ * componente solo REENVÍA el click/Enter/Espacio, nunca decide qué pasa con
+ * él (eso es lógica de la página, no del componente puro).
+ *
+ * ELEVACIÓN del sector tocado: el sector cuyo (posicion, modo) coincide con
+ * datos.acorde_actual.posicion/modo (ver trainer/circulo_quintas.py,
+ * _elevacion_desde_acorde -- null/null si el acorde no es una tríada/
+ * tétrada mayor-de-dominante o menor reconocible) se dibuja una segunda vez,
+ * desplazado hacia afuera y agrandado, en una capa SVG dedicada por encima
+ * de las demás (nunca reordenando los 24 sectores persistentes -- eso
+ * reiniciaría las transiciones de CSS). Esa copia se hace con <use>, que
+ * refleja en vivo cualquier cambio de estilo/contenido del sector original
+ * -- por eso lo que "pertenece" al sector (insignia, resplandor, contorno de
+ * origen) viaja con él sin lógica extra. El sector base sigue siendo el
+ * único elemento clickeable/foco de teclado (la capa de elevación tiene
+ * pointer-events: none) -- elegir una tonalidad de referencia sigue
+ * funcionando igual, elevada o no.
  *
  * Para que la transición entre acordes sea animada en vez de instantánea,
- * los 24 sectores + sus elementos (CAPA1: resplandor/relleno/contorno de
- * origen; CAPA2: anillo de relación/insignia; texto) se crean UNA SOLA VEZ
- * por contenedor (cache en un WeakMap) y en cada render() siguiente se les
- * actualiza el estilo in-place.
+ * los 24 sectores + sus elementos se crean UNA SOLA VEZ por contenedor
+ * (cache en un WeakMap) y en cada render() siguiente se les actualiza el
+ * estilo in-place.
  *
  * Uso típico:
  *   CirculoQuintas.render(document.getElementById('mi-circulo'), datosDeLaApi, {
@@ -59,6 +70,11 @@ window.CirculoQuintas = (function () {
     const DURACION_TRANSICION_MS = 300;
     const DURACION_PULSO_MS = 400;
 
+    // Elevación del sector tocado: desplazamiento radial + escala --
+    // geometría pura a partir del ángulo del sector, nunca lógica musical.
+    const ELEVACION_DIST_PX = 9;
+    const ELEVACION_ESCALA = 1.06;
+
     // Tono fijo por posición (0-11) -- NO por modo: mayor y menor de la
     // misma posición comparten tono.
     function hueDePosicion(posicion) {
@@ -78,31 +94,37 @@ window.CirculoQuintas = (function () {
 
     // --- CAPA 2: un color de acento FIJO (no depende de la posición) para
     // las 8 relaciones -- la identidad de cada tipo la dan la insignia y el
-    // patrón de trazo, nunca el color (pedido explícito: "no depende del
-    // color"). Mismo color para las 8 porque variar el color POR TIPO
-    // reintroduciría justo el problema que se pidió evitar.
+    // patrón de trazo, nunca el color. Mismo color para las 8 porque variar
+    // el color POR TIPO reintroduciría justo el problema que se pidió
+    // evitar.
     const COLOR_RELACION = '#f0b438';
     const RELACIONES = {
         tonica: { insignia: 'T', dash: null, width: 3.5 },
-        relativa: { insignia: 'R', dash: '7 3', width: 2 },
         dominante: { insignia: 'V', dash: '2 2', width: 2 },
         subdominante: { insignia: 'IV', dash: '2 2', width: 2 },
+        relativa: { insignia: 'R', dash: '7 3', width: 2 },
+        paralela: { insignia: 'P', dash: '5 2 1 2', width: 2 },
         relativa_dominante: { insignia: 'Rv', dash: '1 3', width: 1.5 },
         relativa_subdominante: { insignia: 'IVr', dash: '1 3', width: 1.5 },
-        paralela: { insignia: 'P', dash: '5 2 1 2', width: 2 },
         mediantica: { insignia: 'M', dash: '4 3', width: 1.75 },
     };
 
+    // Relaciones visibles por defecto ("que un alumno que no sabe armonía
+    // pueda entenderlo") vs. las que solo aparecen con "Ver más
+    // relaciones" activado -- afecta tanto el círculo (ring/insignia por
+    // sector) como la leyenda (fila colapsada/oculta, sin ocupar espacio ni
+    // ser enfocable, ver actualizarLeyenda).
+    const RELACIONES_BASICAS = ['tonica', 'dominante', 'subdominante', 'relativa', 'paralela'];
+    const RELACIONES_EXTENDIDAS = ['relativa_dominante', 'relativa_subdominante', 'mediantica'];
+
     const ORDEN_LEYENDA_CAPA1 = ['actual', 'candidata'];
-    const ORDEN_LEYENDA_RELACIONES = [
-        'tonica', 'relativa', 'dominante', 'subdominante',
-        'relativa_dominante', 'relativa_subdominante', 'paralela', 'mediantica',
-    ];
+    const ORDEN_LEYENDA_RELACIONES = RELACIONES_BASICAS.concat(RELACIONES_EXTENDIDAS);
+
     // Leyenda en gris neutro (saturación 0): la leyenda enseña el PATRÓN
-    // (brillo/borde/insignia/trazo), nunca un tono real -- pedido explícito
-    // tras el problema confirmado de la versión anterior ("todas las
-    // muestras son de tonos azules parecidos y no se entiende").
+    // (brillo/borde/insignia/trazo), nunca un tono real.
     const GRIS_LEYENDA_H = 0, GRIS_LEYENDA_S = 0;
+
+    const CLAVE_LOCALSTORAGE_VER_MAS = 'circuloQuintasVerMasRelaciones';
 
     function crearSvg(tag) {
         return document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -130,6 +152,15 @@ window.CirculoQuintas = (function () {
             ' A ' + rInt + ' ' + rInt + ' 0 0 0 ' + pIn0.x + ' ' + pIn0.y +
             ' Z'
         );
+    }
+
+    // Solo el arco exterior del sector (el "canto" visible cuando se eleva
+    // -- un borde más claro simulando el filo superior de la pieza
+    // levantada). Geometría pura, igual criterio que pathSector.
+    function pathCanto(rExt, anguloCentro, anchoDeg) {
+        const a0 = anguloCentro - anchoDeg / 2, a1 = anguloCentro + anchoDeg / 2;
+        const p0 = puntoPolar(rExt - 1, a0), p1 = puntoPolar(rExt - 1, a1);
+        return 'M ' + p0.x + ' ' + p0.y + ' A ' + (rExt - 1) + ' ' + (rExt - 1) + ' 0 0 1 ' + p1.x + ' ' + p1.y;
     }
 
     function indexarPorClave(lista) {
@@ -160,24 +191,59 @@ window.CirculoQuintas = (function () {
         }
     }
 
+    function leerPreferenciaVerMas() {
+        try {
+            return window.localStorage && window.localStorage.getItem(CLAVE_LOCALSTORAGE_VER_MAS) === '1';
+        } catch (e) {
+            return false; // localStorage bloqueado/no disponible -- el estado queda solo en memoria
+        }
+    }
+
+    function guardarPreferenciaVerMas(valor) {
+        try {
+            if (window.localStorage) window.localStorage.setItem(CLAVE_LOCALSTORAGE_VER_MAS, valor ? '1' : '0');
+        } catch (e) { /* idem -- sin romper el toggle en memoria */ }
+    }
+
+    function setHref(use, id) {
+        use.setAttribute('href', '#' + id);
+        use.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', '#' + id);
+    }
+
+    function dispararPulso(elemento, estiloActual) {
+        if (typeof elemento.animate !== 'function') return;
+        try {
+            elemento.animate([
+                { strokeWidth: (estiloActual.glowW * 1.8) + 'px', opacity: Math.min(estiloActual.glowOp * 2, 0.9) },
+                { strokeWidth: estiloActual.glowW + 'px', opacity: 1 },
+            ], { duration: DURACION_PULSO_MS, easing: 'ease-out' });
+        } catch (e) { /* navegadores sin Web Animations API: sin pulso, sin romper el render */ }
+    }
+
     // --- Construcción de los elementos persistentes (una sola vez por
     // contenedor) -- esto es lo que permite que las transiciones de CSS
     // animen entre el estado viejo y el nuevo en vez de simplemente
     // "saltar", porque el mismo <path>/<text> sigue existiendo entre
-    // llamadas a render().
-    function crearElementosDeSlice(grupos, posicion, modo, rInt, rExt, onElegirReferencia) {
+    // llamadas a render(). idPrefix: identifica el contenedor (único en el
+    // documento) para que los ids de cada sub-elemento no choquen si hay
+    // más de un círculo en la misma página -- son el href de la capa de
+    // elevación (ver <use> más abajo).
+    function crearElementosDeSlice(grupos, idPrefix, posicion, modo, rInt, rExt, onElegirReferencia) {
         const angulo = anguloCentroDeg(posicion);
         const d = pathSector(rInt, rExt, angulo, ANCHO_SECTOR_DEG);
         const pMid = puntoPolar((rInt + rExt) / 2, angulo);
         const pIns = puntoPolar(rExt - 16, angulo);
+        const idBase = idPrefix + '-' + posicion + '-' + modo;
 
         const glow = crearSvg('path');
+        glow.setAttribute('id', idBase + '-glow');
         glow.setAttribute('d', d);
         glow.setAttribute('class', 'circulo-quintas__glow');
         glow.style.fill = 'none';
         grupos.glow.appendChild(glow);
 
         const fondo = crearSvg('path');
+        fondo.setAttribute('id', idBase + '-fondo');
         fondo.setAttribute('d', d);
         fondo.setAttribute('class', 'circulo-quintas__sector');
         fondo.setAttribute('tabindex', '0');
@@ -196,6 +262,7 @@ window.CirculoQuintas = (function () {
         });
 
         const contornoOrigen = crearSvg('path');
+        contornoOrigen.setAttribute('id', idBase + '-contorno');
         contornoOrigen.setAttribute('d', d);
         contornoOrigen.setAttribute('class', 'circulo-quintas__contorno-origen');
         contornoOrigen.style.fill = 'none';
@@ -210,6 +277,7 @@ window.CirculoQuintas = (function () {
         // tónica de referencia) -- color de acento fijo, nunca el tono de
         // la posición (ver RELACIONES/COLOR_RELACION).
         const anilloRelacion = crearSvg('path');
+        anilloRelacion.setAttribute('id', idBase + '-relacion');
         anilloRelacion.setAttribute('d', d);
         anilloRelacion.setAttribute('class', 'circulo-quintas__anillo-relacion');
         anilloRelacion.style.fill = 'none';
@@ -219,6 +287,7 @@ window.CirculoQuintas = (function () {
         grupos.relacion.appendChild(anilloRelacion);
 
         const texto = crearSvg('text');
+        texto.setAttribute('id', idBase + '-texto');
         texto.setAttribute('x', pMid.x);
         texto.setAttribute('y', pMid.y);
         texto.setAttribute('text-anchor', 'middle');
@@ -229,10 +298,12 @@ window.CirculoQuintas = (function () {
         texto.style.pointerEvents = 'none';
         grupos.texto.appendChild(texto);
 
-        // Insignia de CAPA 2 (T/R/V/IV/Rv/IVr/P/M) -- reusa el slot que,
-        // antes del segundo rediseño, mostraba R/P de la cercanía de
-        // CAPA 1 (ya sin uso, ver circulo_quintas.py).
+        // Insignia de CAPA 2 (T/R/V/IV/Rv/IVr/P/M). <title> propio para el
+        // hover (punto 2 del pedido) -- la lectura táctil pasa por la
+        // leyenda (desplegable, ver construirFilaRelacionLeyenda), esto es
+        // solo el refuerzo de mouse.
         const insigniaCirculo = crearSvg('circle');
+        insigniaCirculo.setAttribute('id', idBase + '-insignia-circulo');
         insigniaCirculo.setAttribute('cx', pIns.x);
         insigniaCirculo.setAttribute('cy', pIns.y);
         insigniaCirculo.setAttribute('r', 9);
@@ -242,9 +313,12 @@ window.CirculoQuintas = (function () {
         insigniaCirculo.style.strokeWidth = '1.5';
         insigniaCirculo.style.opacity = '0';
         insigniaCirculo.style.pointerEvents = 'none';
+        const insigniaTitulo = crearSvg('title');
+        insigniaCirculo.appendChild(insigniaTitulo);
         grupos.insignia.appendChild(insigniaCirculo);
 
         const insigniaTexto = crearSvg('text');
+        insigniaTexto.setAttribute('id', idBase + '-insignia-texto');
         insigniaTexto.setAttribute('x', pIns.x);
         insigniaTexto.setAttribute('y', pIns.y);
         insigniaTexto.setAttribute('text-anchor', 'middle');
@@ -261,11 +335,20 @@ window.CirculoQuintas = (function () {
             glow: glow, fondo: fondo, contornoOrigen: contornoOrigen,
             anilloRelacion: anilloRelacion, texto: texto,
             insigniaCirculo: insigniaCirculo, insigniaTexto: insigniaTexto,
+            insigniaTitulo: insigniaTitulo,
+            idGlow: idBase + '-glow', idFondo: idBase + '-fondo', idContorno: idBase + '-contorno',
+            idRelacion: idBase + '-relacion', idTexto: idBase + '-texto',
+            idInsigniaCirculo: idBase + '-insignia-circulo', idInsigniaTexto: idBase + '-insignia-texto',
         };
     }
 
-    function construirEstructura(contenedor, onElegirReferencia) {
+    let contadorContenedores = 0;
+
+    function construirEstructura(contenedor, opts) {
         contenedor.innerHTML = '';
+        contadorContenedores += 1;
+        const idPrefix = 'cq' + contadorContenedores;
+        const onElegirReferencia = opts.onElegirReferencia;
 
         const svg = crearSvg('svg');
         svg.setAttribute('viewBox', '0 0 ' + (CENTRO * 2) + ' ' + (CENTRO * 2));
@@ -292,49 +375,69 @@ window.CirculoQuintas = (function () {
 
         const sectores = new Map();
         for (let posicion = 0; posicion < 12; posicion++) {
-            sectores.set(posicion + '|mayor', crearElementosDeSlice(grupos, posicion, 'mayor', R_MAYOR_INT, R_MAYOR_EXT, onElegirReferencia));
-            sectores.set(posicion + '|menor', crearElementosDeSlice(grupos, posicion, 'menor', R_MENOR_INT, R_MENOR_EXT, onElegirReferencia));
+            sectores.set(posicion + '|mayor', crearElementosDeSlice(grupos, idPrefix, posicion, 'mayor', R_MAYOR_INT, R_MAYOR_EXT, onElegirReferencia));
+            sectores.set(posicion + '|menor', crearElementosDeSlice(grupos, idPrefix, posicion, 'menor', R_MENOR_INT, R_MENOR_EXT, onElegirReferencia));
         }
 
-        // Centro del círculo: nombre del acorde actual, tonalidad(es)
-        // donde_estoy, "viene de..." cuando hubo modulación, y la
-        // tonalidad de referencia de CAPA 2.
+        // Capa de elevación: una copia (<use>, nunca el nodo original) del
+        // sector recién tocado, dibujada por ENCIMA de las 24 persistentes
+        // -- así se eleva visualmente sin reordenar el DOM de los sectores
+        // (reordenar reiniciaría sus transiciones de CSS). pointer-events:
+        // none en toda la capa -- el click/foco sigue viviendo únicamente
+        // en el sector base, elevado o no (ver construirEstructura más
+        // abajo, "mantené el click... funcionando sobre el sector
+        // elevado").
+        const gElevacion = crearSvg('g');
+        gElevacion.setAttribute('class', 'circulo-quintas__elevado-capa');
+        gElevacion.style.opacity = '0';
+        gElevacion.style.pointerEvents = 'none';
+        const usoGlow = crearSvg('use');
+        const usoFondo = crearSvg('use');
+        const usoContorno = crearSvg('use');
+        const usoRelacion = crearSvg('use');
+        const usoTexto = crearSvg('use');
+        const usoInsigniaCirculo = crearSvg('use');
+        const usoInsigniaTexto = crearSvg('use');
+        [usoGlow, usoFondo, usoContorno, usoRelacion, usoTexto, usoInsigniaCirculo, usoInsigniaTexto]
+            .forEach(function (u) { u.style.pointerEvents = 'none'; gElevacion.appendChild(u); });
+        // El "canto" (borde superior más claro) no es una copia de nada --
+        // se dibuja de cero, solo mientras el sector está elevado, con la
+        // geometría del sector objetivo (ver pathCanto/actualizarElevacion).
+        const canto = crearSvg('path');
+        canto.setAttribute('class', 'circulo-quintas__canto');
+        canto.style.fill = 'none';
+        canto.style.stroke = 'rgba(255, 255, 255, 0.55)';
+        canto.style.strokeWidth = '2.5';
+        canto.style.strokeLinecap = 'round';
+        gElevacion.appendChild(canto);
+        svg.appendChild(gElevacion);
+
+        // Centro del círculo: SOLO el nombre del acorde tocado y la
+        // tonalidad de referencia -- la lista de tonalidades donde
+        // funciona (donde_estoy) y el origen de la modulación ya NO se
+        // repiten acá (bug real: se superponían con los sectores y con la
+        // línea "Referencia", y de cualquier forma ya se ven iluminados en
+        // los sectores / en la línea lateral de la página, ver
+        // midi_armonia.html). El tamaño de fuente se ajusta por longitud
+        // de texto (ajustarFuenteCentro) para que un nombre largo nunca se
+        // salga del círculo interior.
         const gCentro = crearSvg('g');
         gCentro.setAttribute('class', 'circulo-quintas__centro');
         const textoAcorde = crearSvg('text');
-        textoAcorde.setAttribute('x', CENTRO); textoAcorde.setAttribute('y', CENTRO - 18);
+        textoAcorde.setAttribute('x', CENTRO); textoAcorde.setAttribute('y', CENTRO - 10);
         textoAcorde.setAttribute('text-anchor', 'middle'); textoAcorde.setAttribute('dominant-baseline', 'middle');
         textoAcorde.style.fontFamily = 'var(--font-display)';
-        textoAcorde.style.fontSize = '22px';
         textoAcorde.style.fontWeight = '600';
         textoAcorde.style.fill = 'var(--ink)';
         textoAcorde.style.pointerEvents = 'none';
-        const textoTonalidad = crearSvg('text');
-        textoTonalidad.setAttribute('x', CENTRO); textoTonalidad.setAttribute('y', CENTRO + 6);
-        textoTonalidad.setAttribute('text-anchor', 'middle'); textoTonalidad.setAttribute('dominant-baseline', 'middle');
-        textoTonalidad.style.fontFamily = 'var(--font-body)';
-        textoTonalidad.style.fontSize = '12px';
-        textoTonalidad.style.fill = 'var(--ink-soft)';
-        textoTonalidad.style.pointerEvents = 'none';
-        const textoVieneDe = crearSvg('text');
-        textoVieneDe.setAttribute('x', CENTRO); textoVieneDe.setAttribute('y', CENTRO + 24);
-        textoVieneDe.setAttribute('text-anchor', 'middle'); textoVieneDe.setAttribute('dominant-baseline', 'middle');
-        textoVieneDe.style.fontFamily = 'var(--font-body)';
-        textoVieneDe.style.fontSize = '11px';
-        textoVieneDe.style.fill = 'var(--ink-soft)';
-        textoVieneDe.style.opacity = '0';
-        textoVieneDe.style.pointerEvents = 'none';
         const textoReferencia = crearSvg('text');
-        textoReferencia.setAttribute('x', CENTRO); textoReferencia.setAttribute('y', CENTRO + 42);
+        textoReferencia.setAttribute('x', CENTRO); textoReferencia.setAttribute('y', CENTRO + 20);
         textoReferencia.setAttribute('text-anchor', 'middle'); textoReferencia.setAttribute('dominant-baseline', 'middle');
         textoReferencia.style.fontFamily = 'var(--font-body)';
-        textoReferencia.style.fontSize = '11px';
         textoReferencia.style.fill = COLOR_RELACION;
         textoReferencia.style.opacity = '0';
         textoReferencia.style.pointerEvents = 'none';
         gCentro.appendChild(textoAcorde);
-        gCentro.appendChild(textoTonalidad);
-        gCentro.appendChild(textoVieneDe);
         gCentro.appendChild(textoReferencia);
         svg.appendChild(gCentro);
 
@@ -342,11 +445,26 @@ window.CirculoQuintas = (function () {
         const leyenda = construirLeyenda();
         contenedor.appendChild(leyenda.el);
 
-        return {
+        const estado = {
             svg: svg, sectores: sectores,
-            centro: { acorde: textoAcorde, tonalidad: textoTonalidad, vieneDe: textoVieneDe, referencia: textoReferencia },
+            centro: { acorde: textoAcorde, referencia: textoReferencia },
+            elevacion: {
+                grupo: gElevacion, canto: canto,
+                usoGlow: usoGlow, usoFondo: usoFondo, usoContorno: usoContorno, usoRelacion: usoRelacion,
+                usoTexto: usoTexto, usoInsigniaCirculo: usoInsigniaCirculo, usoInsigniaTexto: usoInsigniaTexto,
+            },
             leyenda: leyenda,
+            mostrarExtendidas: leerPreferenciaVerMas(),
+            ultimosDatos: null, ultimasOpts: null,
         };
+
+        leyenda.botonVerMas.addEventListener('click', function () {
+            estado.mostrarExtendidas = !estado.mostrarExtendidas;
+            guardarPreferenciaVerMas(estado.mostrarExtendidas);
+            if (estado.ultimosDatos) aplicarDatos(estado, estado.ultimosDatos, estado.ultimasOpts || {});
+        });
+
+        return estado;
     }
 
     function actualizarSlice(elementos, h, estado) {
@@ -367,12 +485,13 @@ window.CirculoQuintas = (function () {
         elementos.texto.style.fontWeight = estado === 'actual' ? '700' : '500';
     }
 
-    function actualizarAnilloRelacion(elementos, relacion) {
+    function actualizarAnilloRelacion(elementos, relacion, descripciones) {
         const estilo = relacion ? RELACIONES[relacion.relacion] : null;
         if (!estilo) {
             elementos.anilloRelacion.style.opacity = '0';
             elementos.insigniaCirculo.style.opacity = '0';
             elementos.insigniaTexto.style.opacity = '0';
+            elementos.insigniaTitulo.textContent = '';
             return;
         }
         elementos.anilloRelacion.style.strokeWidth = estilo.width + 'px';
@@ -381,6 +500,67 @@ window.CirculoQuintas = (function () {
         elementos.insigniaCirculo.style.opacity = '1';
         elementos.insigniaTexto.style.opacity = '1';
         elementos.insigniaTexto.textContent = estilo.insignia;
+        elementos.insigniaTitulo.textContent = (descripciones && descripciones[relacion.relacion]) || estilo.insignia;
+    }
+
+    // Tamaño de fuente SVG (en px, como número) que evita que `texto`
+    // desborde el círculo interior (diámetro ~ 2*R_MENOR_INT, con margen) --
+    // geometría/estimación de ancho de texto, no lógica musical. Clampeado
+    // entre un mínimo y un máximo razonables.
+    function ajustarFuenteCentro(texto, maxPx, minPx, anchoDisponiblePx) {
+        const longitud = Math.max((texto || '').length, 1);
+        const estimado = anchoDisponiblePx / (longitud * 0.62);
+        return Math.max(minPx, Math.min(maxPx, estimado));
+    }
+
+    function objetivoElevacion(datosSeguro) {
+        const ac = datosSeguro.acorde_actual;
+        if (!ac || ac.posicion === null || ac.posicion === undefined || !ac.modo) return null;
+        return { posicion: ac.posicion, modo: ac.modo };
+    }
+
+    // Mueve la capa de elevación al sector objetivo (o la esconde si no
+    // hay ninguno -- acorde sin elevación posible, o sin acorde). Nunca
+    // transiciona el `transform` (solo la opacidad) -- si transicionara,
+    // saltar de un sector elevado a OTRO sector distinto se vería como un
+    // deslizamiento cruzando el círculo entero, que no es "subir/bajar".
+    function actualizarElevacion(estado, objetivo) {
+        const elev = estado.elevacion;
+        if (!objetivo) {
+            elev.grupo.style.opacity = '0';
+            return false;
+        }
+        const clave = objetivo.posicion + '|' + objetivo.modo;
+        const elementos = estado.sectores.get(clave);
+        if (!elementos) {
+            elev.grupo.style.opacity = '0';
+            return false;
+        }
+
+        setHref(elev.usoGlow, elementos.idGlow);
+        setHref(elev.usoFondo, elementos.idFondo);
+        setHref(elev.usoContorno, elementos.idContorno);
+        setHref(elev.usoRelacion, elementos.idRelacion);
+        setHref(elev.usoTexto, elementos.idTexto);
+        setHref(elev.usoInsigniaCirculo, elementos.idInsigniaCirculo);
+        setHref(elev.usoInsigniaTexto, elementos.idInsigniaTexto);
+
+        const rInt = objetivo.modo === 'mayor' ? R_MAYOR_INT : R_MENOR_INT;
+        const rExt = objetivo.modo === 'mayor' ? R_MAYOR_EXT : R_MENOR_EXT;
+        const angulo = anguloCentroDeg(objetivo.posicion);
+        const pMid = puntoPolar((rInt + rExt) / 2, angulo);
+        const rad = angulo * Math.PI / 180;
+        const dx = Math.cos(rad) * ELEVACION_DIST_PX;
+        const dy = Math.sin(rad) * ELEVACION_DIST_PX;
+
+        elev.grupo.style.setProperty('--dx', dx.toFixed(2) + 'px');
+        elev.grupo.style.setProperty('--dy', dy.toFixed(2) + 'px');
+        elev.grupo.style.transform = 'translate(var(--dx), var(--dy)) scale(' + ELEVACION_ESCALA + ')';
+        elev.grupo.style.transformOrigin = pMid.x.toFixed(2) + 'px ' + pMid.y.toFixed(2) + 'px';
+        elev.canto.setAttribute('d', pathCanto(rExt, angulo, ANCHO_SECTOR_DEG));
+
+        elev.grupo.style.opacity = '1';
+        return true;
     }
 
     function render(contenedor, datos, opciones) {
@@ -400,17 +580,33 @@ window.CirculoQuintas = (function () {
         }
 
         if (!estado) {
-            estado = construirEstructura(contenedor, opts.onElegirReferencia);
+            estado = construirEstructura(contenedor, opts);
             cacheContenedores.set(contenedor, estado);
         }
 
+        estado.ultimosDatos = datosSeguro;
+        estado.ultimasOpts = opts;
+        aplicarDatos(estado, datosSeguro, opts);
+    }
+
+    // Separado de render() para que el toggle "Ver más relaciones" pueda
+    // volver a aplicar los ÚLTIMOS datos ya recibidos sin pedirle nada
+    // nuevo al servidor (es un filtro de qué mostrar, no un cambio de
+    // estado musical -- no hace falta un round-trip para eso).
+    function aplicarDatos(estado, datosSeguro, opts) {
         const mapaActual = indexarPorClave(datosSeguro.donde_estoy);
         const mapaAdonde = indexarPorClave(datosSeguro.adonde_puedo_ir);
         const mapaOrigen = indexarPorClave(datosSeguro.origen);
-        const mapaRelaciones = indexarPorClave(datosSeguro.relaciones);
+        const relacionesVisibles = (datosSeguro.relaciones || []).filter(function (r) {
+            return estado.mostrarExtendidas || RELACIONES_EXTENDIDAS.indexOf(r.relacion) === -1;
+        });
+        const mapaRelaciones = indexarPorClave(relacionesVisibles);
+        const descripciones = (opts.textos && opts.textos.descripciones) || {};
         const sinMovimiento = prefiereMovimientoReducido();
+        const objetivo = objetivoElevacion(datosSeguro);
+        const claveElevada = objetivo ? (objetivo.posicion + '|' + objetivo.modo) : null;
 
-        posiciones.forEach(function (entry) {
+        (datosSeguro.posiciones || []).forEach(function (entry) {
             const clave = entry.posicion + '|' + entry.modo;
             const elementos = estado.sectores.get(clave);
             if (!elementos) return; // defensivo: una posición fuera de 0-11 nunca debería llegar
@@ -426,53 +622,52 @@ window.CirculoQuintas = (function () {
             const estadoSlice = estadoDeSlice(clave, mapaActual, mapaAdonde);
             const h = hueDePosicion(entry.posicion);
             actualizarSlice(elementos, h, estadoSlice);
-            actualizarAnilloRelacion(elementos, mapaRelaciones.get(clave));
+            actualizarAnilloRelacion(elementos, mapaRelaciones.get(clave), descripciones);
 
             elementos.contornoOrigen.style.opacity = mapaOrigen.has(clave) ? '1' : '0';
 
             // Pulso breve en el sector de la tonalidad recién confirmada --
             // se dispara en cada render() para los sectores en estado
-            // 'actual': como el elemento persiste entre llamadas,
-            // Element.animate() reinicia el pulso cada vez que llega un
-            // acorde nuevo, sin necesidad de rastrear "qué cambió" a mano.
-            if (estadoSlice === 'actual' && !sinMovimiento && typeof elementos.glow.animate === 'function') {
-                const estiloActual = ESTILOS.actual;
-                try {
-                    elementos.glow.animate([
-                        { strokeWidth: (estiloActual.glowW * 1.8) + 'px', opacity: Math.min(estiloActual.glowOp * 2, 0.9) },
-                        { strokeWidth: estiloActual.glowW + 'px', opacity: 1 },
-                    ], { duration: DURACION_PULSO_MS, easing: 'ease-out' });
-                } catch (e) { /* navegadores sin Web Animations API: sin pulso, sin romper el render */ }
+            // 'actual'. Si ESTE sector es además el elevado, el pulso se
+            // dispara en la capa de elevación (más abajo) en vez de acá,
+            // para no competir con el mismo resplandor pulsando dos veces
+            // a la vez (una a cada posición, base y elevada).
+            if (estadoSlice === 'actual' && !sinMovimiento && clave !== claveElevada) {
+                dispararPulso(elementos.glow, ESTILOS.actual);
             }
         });
 
-        estado.centro.acorde.textContent = datosSeguro.acorde_actual ? datosSeguro.acorde_actual.nombre : '—';
-        estado.centro.tonalidad.textContent = (datosSeguro.donde_estoy || []).map(function (e) { return e.tonalidad; }).join(' / ');
-
-        if (datosSeguro.modulacion && (datosSeguro.origen || []).length > 0) {
-            const prefijo = (opts.textos && opts.textos.vieneDe) || 'origen:';
-            estado.centro.vieneDe.textContent = prefijo + ' ' + datosSeguro.origen.map(function (e) { return e.tonalidad; }).join(', ');
-            estado.centro.vieneDe.style.opacity = '1';
-        } else {
-            estado.centro.vieneDe.style.opacity = '0';
+        const elevado = actualizarElevacion(estado, objetivo);
+        if (elevado && !sinMovimiento) {
+            dispararPulso(estado.elevacion.usoGlow, ESTILOS.actual);
         }
 
+        const t = opts.textos || {};
+        const nombreAcorde = datosSeguro.acorde_actual ? datosSeguro.acorde_actual.nombre : '—';
+        estado.centro.acorde.textContent = nombreAcorde;
+        estado.centro.acorde.style.fontSize = ajustarFuenteCentro(nombreAcorde, 24, 13, R_MENOR_INT * 2 - 20) + 'px';
+
         if (datosSeguro.tonica_referencia) {
-            const t = opts.textos || {};
-            const sufijo = datosSeguro.tonica_referencia.por_defecto ?
-                (t.referenciaAutomatica || '(auto)') : (t.referenciaElegida || '(elegida)');
-            estado.centro.referencia.textContent = (t.referenciaPrefijo || 'Ref:') + ' ' + datosSeguro.tonica_referencia.tonalidad + ' ' + sufijo;
+            // Sin la palabra "(automática)" salvo que corresponda -- y SIN
+            // ningún sufijo cuando fue elegida por click (el sufijo era,
+            // antes, la única señal de que el usuario sí había elegido; la
+            // ausencia de sufijo ahora cumple ese mismo rol sin agregar
+            // otra palabra al renglón).
+            const prefijo = t.referenciaPrefijo || 'Referencia:';
+            const sufijoAutomatica = datosSeguro.tonica_referencia.por_defecto ?
+                ' ' + (t.referenciaAutomatica || '(automática)') : '';
+            const textoReferencia = prefijo + ' ' + datosSeguro.tonica_referencia.tonalidad + sufijoAutomatica;
+            estado.centro.referencia.textContent = textoReferencia;
+            estado.centro.referencia.style.fontSize = ajustarFuenteCentro(textoReferencia, 12, 8, R_MENOR_INT * 2 - 16) + 'px';
             estado.centro.referencia.style.opacity = '1';
         } else {
             estado.centro.referencia.style.opacity = '0';
         }
 
-        actualizarLeyenda(estado.leyenda, opts.textos);
+        actualizarLeyenda(estado.leyenda, t, estado.mostrarExtendidas);
     }
 
-    // --- Leyenda: un ejemplo en miniatura (SVG) por cada estado/relación,
-    // en GRIS NEUTRO (nunca un tono real) -- la leyenda enseña el PATRÓN
-    // (brillo/borde/insignia/trazo), no el color de ninguna posición.
+    // --- Leyenda ---
     function construirSwatchCapa1(estilo, textoOscuro) {
         const h = GRIS_LEYENDA_H, s = GRIS_LEYENDA_S;
         const svg = crearSvg('svg');
@@ -495,10 +690,17 @@ window.CirculoQuintas = (function () {
         return svg;
     }
 
+    // Swatch + <title> SVG (hover) -- la lectura táctil/sin-hover pasa por
+    // <details>/<summary> en construirFilaRelacionLeyenda, esto es el
+    // refuerzo de mouse (punto 2 del pedido: "un <title> SVG por insignia
+    // para el hover").
     function construirSwatchRelacion(estilo) {
         const svg = crearSvg('svg');
         svg.setAttribute('viewBox', '0 0 32 32');
         svg.setAttribute('class', 'circulo-quintas__swatch-svg');
+
+        const titulo = crearSvg('title');
+        svg.appendChild(titulo);
 
         const fondo = crearSvg('circle');
         fondo.setAttribute('cx', 16); fondo.setAttribute('cy', 16); fondo.setAttribute('r', 9);
@@ -522,7 +724,28 @@ window.CirculoQuintas = (function () {
         texto.style.fill = COLOR_RELACION;
         texto.textContent = estilo.insignia;
         svg.appendChild(texto);
-        return svg;
+        return { svg: svg, titulo: titulo };
+    }
+
+    // Fila de relación como <details>/<summary>: en táctil (sin hover) un
+    // toque despliega la descripción corta -- nativo, accesible por
+    // teclado, sin JS de estado propio. Las filas "extendidas" (Rv/IVr/M)
+    // se ocultan con el atributo `hidden` cuando el toggle está apagado --
+    // eso las saca del flujo (no ocupan espacio) Y de la cadena de
+    // tabulación (no son enfocables) al mismo tiempo, sin lógica aparte.
+    function construirFilaRelacionLeyenda(clave) {
+        const detalle = document.createElement('details');
+        detalle.className = 'circulo-quintas__leyenda-fila--relacion';
+        const resumen = document.createElement('summary');
+        const swatch = construirSwatchRelacion(RELACIONES[clave]);
+        resumen.appendChild(swatch.svg);
+        const etiqueta = document.createElement('span');
+        resumen.appendChild(etiqueta);
+        detalle.appendChild(resumen);
+        const descripcion = document.createElement('p');
+        descripcion.className = 'circulo-quintas__leyenda-desc';
+        detalle.appendChild(descripcion);
+        return { detalle: detalle, etiqueta: etiqueta, descripcion: descripcion, titulo: swatch.titulo };
     }
 
     function construirLeyenda() {
@@ -538,7 +761,7 @@ window.CirculoQuintas = (function () {
             const etiqueta = document.createElement('span');
             fila.appendChild(etiqueta);
             cont.appendChild(fila);
-            filasPorClave[clave] = etiqueta;
+            filasPorClave[clave] = { etiqueta: etiqueta };
         });
 
         // Fila aparte para el contorno punteado de "origen" -- no es un
@@ -552,29 +775,54 @@ window.CirculoQuintas = (function () {
         filaOrigen.appendChild(etiquetaOrigen);
         cont.appendChild(filaOrigen);
 
+        // Bloque aparte (ancho completo) para las relaciones de CAPA 2 --
+        // el toggle y las filas desplegables conviven mal mezcladas en la
+        // fila corta de arriba (swatches chicos en línea).
+        const bloqueRelaciones = document.createElement('div');
+        bloqueRelaciones.className = 'circulo-quintas__leyenda-relaciones';
+
+        const botonVerMas = document.createElement('button');
+        botonVerMas.type = 'button';
+        botonVerMas.className = 'circulo-quintas__boton-ver-mas';
+        bloqueRelaciones.appendChild(botonVerMas);
+
         ORDEN_LEYENDA_RELACIONES.forEach(function (clave) {
-            const fila = document.createElement('div');
-            fila.className = 'circulo-quintas__leyenda-fila';
-            fila.appendChild(construirSwatchRelacion(RELACIONES[clave]));
-            const etiqueta = document.createElement('span');
-            fila.appendChild(etiqueta);
-            cont.appendChild(fila);
-            filasPorClave[clave] = etiqueta;
+            const fila = construirFilaRelacionLeyenda(clave);
+            bloqueRelaciones.appendChild(fila.detalle);
+            filasPorClave[clave] = fila;
         });
+        cont.appendChild(bloqueRelaciones);
 
         const caption = document.createElement('p');
         caption.className = 'circulo-quintas__leyenda-caption';
         cont.appendChild(caption);
 
-        return { el: cont, filasPorClave: filasPorClave, etiquetaOrigen: etiquetaOrigen, caption: caption };
+        return { el: cont, filasPorClave: filasPorClave, etiquetaOrigen: etiquetaOrigen, caption: caption, botonVerMas: botonVerMas };
     }
 
-    function actualizarLeyenda(leyenda, textos) {
+    function actualizarLeyenda(leyenda, textos, mostrarExtendidas) {
         const t = textos || {};
-        ORDEN_LEYENDA_CAPA1.concat(ORDEN_LEYENDA_RELACIONES).forEach(function (clave) {
-            leyenda.filasPorClave[clave].textContent = t[clave] || clave;
+        const descripciones = t.descripciones || {};
+
+        ORDEN_LEYENDA_CAPA1.forEach(function (clave) {
+            leyenda.filasPorClave[clave].etiqueta.textContent = t[clave] || clave;
         });
         leyenda.etiquetaOrigen.textContent = t.origen || 'origen';
+
+        ORDEN_LEYENDA_RELACIONES.forEach(function (clave) {
+            const fila = leyenda.filasPorClave[clave];
+            fila.etiqueta.textContent = t[clave] || clave;
+            const desc = descripciones[clave] || '';
+            fila.descripcion.textContent = desc;
+            fila.titulo.textContent = desc;
+            const esExtendida = RELACIONES_EXTENDIDAS.indexOf(clave) !== -1;
+            fila.detalle.hidden = esExtendida && !mostrarExtendidas;
+        });
+
+        leyenda.botonVerMas.textContent = mostrarExtendidas ?
+            (t.verMenosRelaciones || 'Ver menos relaciones') : (t.verMasRelaciones || 'Ver más relaciones');
+        leyenda.botonVerMas.setAttribute('aria-pressed', mostrarExtendidas ? 'true' : 'false');
+
         leyenda.caption.textContent = t.leyendaCaption || '';
     }
 
@@ -585,17 +833,33 @@ window.CirculoQuintas = (function () {
         const style = document.createElement('style');
         style.id = 'circulo-quintas-estilos';
         style.textContent =
-            '.circulo-quintas__svg { width: 100%; max-width: 460px; display: block; margin: 0 auto; }' +
+            '.circulo-quintas__svg { width: 100%; max-width: 460px; display: block; margin: 0 auto; overflow: visible; }' +
             '.circulo-quintas__sector { cursor: pointer; transition: fill ' + DURACION_TRANSICION_MS + 'ms ease, stroke ' + DURACION_TRANSICION_MS + 'ms ease, stroke-width ' + DURACION_TRANSICION_MS + 'ms ease; }' +
             '.circulo-quintas__sector:focus-visible { outline: 2px solid ' + COLOR_RELACION + '; outline-offset: 2px; }' +
             '.circulo-quintas__glow { transition: stroke ' + DURACION_TRANSICION_MS + 'ms ease, stroke-width ' + DURACION_TRANSICION_MS + 'ms ease; }' +
             '.circulo-quintas__contorno-origen, .circulo-quintas__anillo-relacion, .circulo-quintas__insignia-circulo, .circulo-quintas__insignia-texto { transition: opacity ' + DURACION_TRANSICION_MS + 'ms ease; }' +
             '.circulo-quintas__texto { transition: fill ' + DURACION_TRANSICION_MS + 'ms ease; }' +
-            '@media (prefers-reduced-motion: reduce) { .circulo-quintas__sector, .circulo-quintas__glow, .circulo-quintas__contorno-origen, .circulo-quintas__anillo-relacion, .circulo-quintas__insignia-circulo, .circulo-quintas__insignia-texto, .circulo-quintas__texto { transition: none !important; } }' +
-            '.circulo-quintas__leyenda { display: flex; flex-wrap: wrap; gap: 0.6rem 1.1rem; justify-content: center; align-items: center; margin-top: 1.1rem; font-size: 0.8125rem; color: var(--ink-soft); }' +
+            '.circulo-quintas__centro text { transition: font-size ' + DURACION_TRANSICION_MS + 'ms ease; }' +
+            // Capa de elevación: solo la OPACIDAD transiciona (simula
+            // "subir/bajar" sin deslizar entre dos sectores distintos, ver
+            // actualizarElevacion). El drop-shadow + brightness dan la
+            // sombra proyectada y el mayor brillo pedidos; el "canto" (el
+            // <path> propio) ya viene con su color claro fijo.
+            '.circulo-quintas__elevado-capa { transition: opacity ' + DURACION_TRANSICION_MS + 'ms ease; filter: drop-shadow(0 8px 10px rgba(0,0,0,0.5)) brightness(1.12); }' +
+            '@media (prefers-reduced-motion: reduce) { .circulo-quintas__sector, .circulo-quintas__glow, .circulo-quintas__contorno-origen, .circulo-quintas__anillo-relacion, .circulo-quintas__insignia-circulo, .circulo-quintas__insignia-texto, .circulo-quintas__texto, .circulo-quintas__centro text, .circulo-quintas__elevado-capa { transition: none !important; } }' +
+            '.circulo-quintas__leyenda { display: flex; flex-wrap: wrap; gap: 0.6rem 1.1rem; justify-content: center; align-items: flex-start; margin-top: 1.1rem; font-size: 0.8125rem; color: var(--ink-soft); }' +
             '.circulo-quintas__leyenda-fila { display: flex; align-items: center; gap: 0.4rem; }' +
             '.circulo-quintas__swatch-svg { width: 1.6rem; height: 1.6rem; flex-shrink: 0; }' +
             '.circulo-quintas__swatch-origen { width: 1.1rem; height: 1.1rem; min-width: 1.1rem; border-radius: 50%; display: inline-block; box-sizing: border-box; border: 2px dashed #ffffff; }' +
+            '.circulo-quintas__leyenda-relaciones { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 0.4rem; margin-top: 0.3rem; }' +
+            '.circulo-quintas__boton-ver-mas { border: 1px solid var(--line-input, #4a4a4a); background: transparent; color: inherit; border-radius: 999px; padding: 0.3rem 0.9rem; font-size: 0.75rem; cursor: pointer; }' +
+            '.circulo-quintas__boton-ver-mas:hover { opacity: 0.8; }' +
+            '.circulo-quintas__boton-ver-mas:focus-visible { outline: 2px solid ' + COLOR_RELACION + '; outline-offset: 2px; }' +
+            '.circulo-quintas__leyenda-fila--relacion { width: 100%; max-width: 26rem; border: 1px solid var(--line-input, #4a4a4a); border-radius: 0.6rem; padding: 0.4rem 0.6rem; box-sizing: border-box; }' +
+            '.circulo-quintas__leyenda-fila--relacion[hidden] { display: none !important; }' +
+            '.circulo-quintas__leyenda-fila--relacion summary { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; list-style: none; }' +
+            '.circulo-quintas__leyenda-fila--relacion summary::-webkit-details-marker { display: none; }' +
+            '.circulo-quintas__leyenda-desc { margin: 0.35rem 0 0; font-size: 0.75rem; line-height: 1.4; }' +
             '.circulo-quintas__leyenda-caption { width: 100%; text-align: center; font-size: 0.75rem; color: var(--ink-soft); margin: 0.3rem 0 0; }' +
             '@media (max-width: 480px) { .circulo-quintas__texto { font-size: 11px !important; } .circulo-quintas__leyenda { font-size: 0.7rem; gap: 0.45rem 0.7rem; } }';
         document.head.appendChild(style);
@@ -612,7 +876,7 @@ window.CirculoQuintas = (function () {
     // consola:
     //   CirculoQuintas.render(elElementoContenedor, CirculoQuintas.FIXTURE_EJEMPLO_DO_FA_SOL_RE, {textos: ...});
     const FIXTURE_EJEMPLO_DO_FA_SOL_RE = {
-        'acorde_actual': { 'nombre': 'Re mayor', 'pitch_classes': [2, 6, 9] },
+        'acorde_actual': { 'nombre': 'Re mayor', 'pitch_classes': [2, 6, 9], 'posicion': 2, 'modo': 'mayor' },
         'donde_estoy': [
             { 'tonalidad': 'Sol mayor', 'modo': 'mayor', 'posicion': 1 },
             { 'tonalidad': 'Mi menor', 'modo': 'menor', 'posicion': 1 },
