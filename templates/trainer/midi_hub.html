@@ -54,6 +54,15 @@
     .midi-gab__tile h3 { font-size: 1.1875rem; margin: 0; }
     .midi-gab__tile p { font-size: 0.8125rem; color: var(--ink-soft); line-height: 1.6; margin: 0; }
     .midi-gab__tile-badge { align-self: flex-start; font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; padding: 0.2rem 0.6rem; border-radius: 999px; background: var(--primary); color: #fff; margin-top: 0.3rem; }
+    /* Candado genérico de tile bloqueado -- mismo lenguaje visual que los
+       candados de la lista/detalle de cursos (ver cursos_list.html/
+       curso_detail.html): ícono atenuado junto al título, badge SIEMPRE
+       visible (nunca solo en hover, para que se entienda en mobile) en
+       vez del badge "Jugar". El atenuado/no-hover ya lo da `.disabled`
+       (reusado, no reinventado). */
+    .midi-gab__tile h3 { display: flex; align-items: center; gap: 0.4rem; }
+    .midi-gab__candado { flex-shrink: 0; color: var(--ink-soft); }
+    .midi-gab__tile-badge--bloqueado { background: var(--line-soft); color: var(--ink-soft); }
 </style>
 {% endblock %}
 
@@ -132,11 +141,17 @@
             </a>
 
             <!-- Círculo de Quintas: sección Armonía, gateada por Feature('armonia')
-                 (ver _tiene_acceso_armonia en views.py) -- el tile siempre se
-                 muestra; quien no tenga acceso es redirigido con un mensaje al
-                 entrar, no se oculta el tile por su cuenta acá (misma decisión
-                 que el resto de las puertas de acceso del sitio, que resuelven
-                 en la vista, no en la plantilla). -->
+                 vía acceso_secciones.armonia (calculado en midi_trainer_hub(),
+                 ver SECCIONES_PREMIUM_MIDI_HUB en views.py -- genérico para
+                 sumar otras secciones premium sin repetir esta estructura).
+                 Sin acceso: ni siquiera es un <a> (no hay href que seguir, no
+                 entra en el orden de tabulación por sí solo), aria-disabled
+                 + role="group" con un aria-label que ya incluye "requiere
+                 suscripción", y el mismo candado + badge SIEMPRE visible
+                 (mismo criterio que los candados de cursos) en vez del link
+                 real -- entrar igual sin JS/con la URL a mano lo resuelve
+                 midi_armonia() mostrando acceso_requerido.html. -->
+            {% if acceso_secciones.armonia %}
             <a href="{% url 'midi_armonia' %}" class="midi-gab__tile">
                 <div class="midi-gab__tile-icono">
                     <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
@@ -145,6 +160,21 @@
                 <p>{% trans "Tocá acordes y mirá en tiempo real en qué tonalidades encajan y hacia dónde te podés mover." %}</p>
                 <span class="midi-gab__tile-badge">{% trans "Jugar" %}</span>
             </a>
+            {% else %}
+            <div class="midi-gab__tile disabled" aria-disabled="true" role="group" aria-label="{% trans 'Círculo de Quintas — Requiere suscripción' %}">
+                <div class="midi-gab__tile-icono">
+                    <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+                </div>
+                <h3>
+                    {% trans "Círculo de Quintas" %}
+                    <svg class="midi-gab__candado" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="16" height="16" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M10 1a4.5 4.5 0 00-4.5 4.5V9H5a2 2 0 00-2 2v6a2 2 0 002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-.5V5.5A4.5 4.5 0 0010 1zm3 8V5.5a3 3 0 10-6 0V9h6z" clip-rule="evenodd" />
+                    </svg>
+                </h3>
+                <p>{% trans "Tocá acordes y mirá en tiempo real en qué tonalidades encajan y hacia dónde te podés mover." %}</p>
+                <span class="midi-gab__tile-badge midi-gab__tile-badge--bloqueado">{% trans "Requiere suscripción" %}</span>
+            </div>
+            {% endif %}
 
             <div class="midi-gab__tile disabled">
                 <div class="midi-gab__tile-icono" style="background: var(--line-soft); color: var(--ink-soft);">

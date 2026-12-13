@@ -5635,7 +5635,16 @@ def api_update_project_section(request, project_id):
 
 @login_required
 def midi_trainer_hub(request):
-    return render(request, 'trainer/midi_hub.html')
+    # Acceso de cada sección premium del hub, calculado acá (nunca en el
+    # template) -- SECCIONES_PREMIUM_MIDI_HUB es la única lista a tocar
+    # para sumar una sección nueva (ej. un futuro "Juegos MIDI" premium)
+    # sin reescribir esta vista ni el template; ver esa constante y
+    # _tiene_acceso_feature() más abajo.
+    acceso_secciones = {
+        clave: _tiene_acceso_feature(request.user, feature_codigo)
+        for clave, feature_codigo in SECCIONES_PREMIUM_MIDI_HUB.items()
+    }
+    return render(request, 'trainer/midi_hub.html', {'acceso_secciones': acceso_secciones})
 
 @login_required
 def midi_game_chords(request):
@@ -5702,29 +5711,58 @@ def api_log_midi_game(request):
 FEATURE_CODIGO_ARMONIA = 'armonia'
 
 
-def _tiene_acceso_armonia(usuario):
+def _tiene_acceso_feature(usuario, feature_codigo):
+    """
+    Única función que resuelve acceso a una Feature por su código -- usada
+    tanto por cada vista/endpoint gateado individualmente (midi_armonia,
+    api_midi_armonia_analizar) como por midi_trainer_hub() para decidir qué
+    tiles mostrar con candado. Generalizada a partir de la que antes era
+    _tiene_acceso_armonia(), ahora un simple alias -- agregar una sección
+    premium nueva no pide repetir esta lógica, solo sumar su entrada a
+    SECCIONES_PREMIUM_MIDI_HUB (para el hub) y llamar a esta función con su
+    propio código de Feature (para su vista/endpoint).
+    """
     from pagos.access import tiene_acceso
     from pagos.models import Feature
-    feature = Feature.objects.filter(codigo=FEATURE_CODIGO_ARMONIA).first()
+    feature = Feature.objects.filter(codigo=feature_codigo).first()
     if feature is None:
         # Feature todavía no creada en el admin -- nadie tiene acceso hasta
         # que se configure (nunca "abierta por error" mientras falta el paso
         # operativo), pero sí queda logueado para que se note la omisión.
         logger.warning(
-            "midi_armonia: no existe Feature(codigo='%s') en la base -- "
+            "_tiene_acceso_feature: no existe Feature(codigo='%s') en la base -- "
             "nadie tiene acceso hasta crearla en el admin.",
-            FEATURE_CODIGO_ARMONIA,
+            feature_codigo,
         )
         return False
     return tiene_acceso(usuario, feature=feature)
 
 
+def _tiene_acceso_armonia(usuario):
+    return _tiene_acceso_feature(usuario, FEATURE_CODIGO_ARMONIA)
+
+
+# Secciones premium mostradas como tile en midi_hub.html, por clave de
+# template -> código de Feature. Única lista a tocar para sumar una
+# sección nueva (ej. un futuro "Juegos MIDI" premium) al candado genérico
+# del hub -- ver midi_trainer_hub() y el bloque correspondiente en
+# midi_hub.html.
+SECCIONES_PREMIUM_MIDI_HUB = {
+    'armonia': FEATURE_CODIGO_ARMONIA,
+}
+
+
 @login_required
 def midi_armonia(request):
+    # Mismo criterio que tema_detail (cursos): sin acceso se muestra la
+    # pantalla de acceso requerido con 403, no un redirect silencioso al
+    # hub -- un redirect con mensaje flash es indistinguible, para quien lo
+    # sufre, de "esto se rompió" (sin curso/plan al que volver desde ahí,
+    # a diferencia de cursos). No se pasa `curso` al contexto (esto no es
+    # un Tema) -- la plantilla ya maneja ese caso mostrando solo el link al
+    # panel.
     if not _tiene_acceso_armonia(request.user):
-        from django.utils.translation import gettext as _trad
-        messages.error(request, _trad("Esta sección requiere un plan con acceso a Armonía."))
-        return redirect('midi_trainer_hub')
+        return render(request, 'pagos/acceso_requerido.html', status=403)
     return render(request, 'trainer/midi_armonia.html')
 
 

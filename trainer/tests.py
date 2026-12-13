@@ -3028,18 +3028,18 @@ class MidiArmoniaAccesoYEndpointTests(TestCase):
             fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=30),
         )
 
-    def test_vista_sin_feature_creada_redirige(self):
+    def test_vista_sin_feature_creada_muestra_acceso_requerido(self):
         self.client.force_login(self.user)
         resp = self.client.get('/midi-trainer/armonia/')
-        self.assertEqual(resp.status_code, 302)
-        self.assertIn('/midi-trainer/', resp.url)
+        self.assertEqual(resp.status_code, 403)
+        self.assertTemplateUsed(resp, 'pagos/acceso_requerido.html')
 
-    def test_vista_con_feature_pero_sin_suscripcion_redirige(self):
+    def test_vista_con_feature_pero_sin_suscripcion_muestra_acceso_requerido(self):
         self._crear_feature()
         self.client.force_login(self.user)
         resp = self.client.get('/midi-trainer/armonia/')
-        self.assertEqual(resp.status_code, 302)
-        self.assertIn('/midi-trainer/', resp.url)
+        self.assertEqual(resp.status_code, 403)
+        self.assertTemplateUsed(resp, 'pagos/acceso_requerido.html')
 
     def test_vista_con_acceso_real_renderiza(self):
         feature = self._crear_feature()
@@ -3344,3 +3344,54 @@ class CursosAccesoTests(TestCase):
         # ejercicio (_bloque_desbloqueado) -- lo que NO puede pasar es un 403
         # por falta de acceso al curso, que es lo que este test verifica.
         self.assertNotEqual(resp.status_code, 403)
+
+
+class MidiHubTileAccesoTests(TestCase):
+    """
+    Candado genérico del hub MIDI (midi_trainer_hub -> acceso_secciones,
+    ver SECCIONES_PREMIUM_MIDI_HUB en views.py) -- el tile de Armonía es la
+    primera sección que lo usa. Cubre tanto el contexto que la vista le
+    pasa al template (acceso_secciones.armonia) como la marca real en el
+    HTML (candado/aria-disabled sin acceso, link real con acceso).
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(username='hub_tile_test_user', password='x')
+
+    def _crear_feature_y_dar_acceso(self):
+        from pagos.models import Feature, Plan, Suscripcion
+        from django.utils import timezone
+        import datetime
+        feature = Feature.objects.create(codigo='armonia', nombre='Circulo de Quintas')
+        plan = Plan.objects.create(codigo='plan_test_hub_tile', nombre='Plan de prueba', precio_ars=0, precio_usd=0)
+        plan.features.add(feature)
+        Suscripcion.objects.create(
+            usuario=self.user, plan=plan, proveedor='mercadopago', id_externo='sub_test_hub_tile',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=30),
+        )
+
+    def test_sin_acceso_tile_bloqueado_en_contexto_y_en_html(self):
+        self.client.force_login(self.user)
+        resp = self.client.get('/midi-trainer/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.context['acceso_secciones']['armonia'])
+
+        html = resp.content.decode('utf-8')
+        # El tile bloqueado no debe llevar a la URL real de Armonía en
+        # ningún <a> -- solo puede aparecer, si acaso, como texto de otro
+        # link (ej. "Volver"), nunca como href de ESTE tile.
+        self.assertIn('aria-disabled="true"', html)
+        self.assertIn('Requiere suscripción', html)
+
+    def test_con_acceso_tile_es_link_real_sin_candado(self):
+        self._crear_feature_y_dar_acceso()
+        self.client.force_login(self.user)
+        resp = self.client.get('/midi-trainer/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.context['acceso_secciones']['armonia'])
+
+        html = resp.content.decode('utf-8')
+        self.assertIn('href="/midi-trainer/armonia/"', html)
+        self.assertNotIn('aria-disabled="true"', html)
