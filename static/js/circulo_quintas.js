@@ -95,6 +95,25 @@ window.CirculoQuintas = (function () {
     // cómo cada navegador calcule la región de un filtro CSS sobre SVG.
     const MARGEN_SVG = 40;
 
+    // Posición radial de la etiqueta y la insignia de CAPA 2 dentro de la
+    // banda de cada sector (rInt..rExt) -- antes la etiqueta vivía en el
+    // radio MEDIO (fracción 0.5) y la insignia a solo 16px del borde
+    // exterior; a esa distancia (16.5px de centro a centro) el texto y el
+    // círculo de la insignia se superponían (bug real reportado: la "V"
+    // sobre "Re", la "IV" sobre "Do", la "R" sobre "Mim", la "P" sobre
+    // "Solm"). Fix: la insignia se ancla bien pegada al borde EXTERIOR
+    // propio de cada sector (pedido explícito) y la etiqueta baja su radio
+    // hacia el borde interior, dejando aire real entre ambas -- mismo
+    // criterio para los dos anillos (ambas bandas miden 65px de radio, ver
+    // R_MAYOR_*/R_MENOR_*), lo único que cambia entre anillos es el tamaño
+    // de la insignia: el anillo interior es más chico en pantalla aunque
+    // el ancho radial de la banda sea igual, así que ahí la insignia se
+    // reduce un poco (sigue por encima de un tamaño legible en mobile).
+    const FRACCION_RADIO_ETIQUETA = 0.40;
+    const MARGEN_INSIGNIA_BORDE_MAYOR = 11, MARGEN_INSIGNIA_BORDE_MENOR = 10;
+    const INSIGNIA_RADIO_MAYOR = 9, INSIGNIA_RADIO_MENOR = 8;
+    const INSIGNIA_FUENTE_MAYOR = 9, INSIGNIA_FUENTE_MENOR = 8;
+
     // Tono fijo por posición (0-11) -- NO por modo: mayor y menor de la
     // misma posición comparten tono.
     function hueDePosicion(posicion) {
@@ -251,8 +270,14 @@ window.CirculoQuintas = (function () {
     function crearElementosDeSlice(grupos, idPrefix, posicion, modo, rInt, rExt, onElegirReferencia) {
         const angulo = anguloCentroDeg(posicion);
         const d = pathSector(rInt, rExt, angulo, ANCHO_SECTOR_DEG);
-        const pMid = puntoPolar((rInt + rExt) / 2, angulo);
-        const pIns = puntoPolar(rExt - 16, angulo);
+        // Etiqueta hacia el borde interior de la banda, insignia pegada al
+        // borde exterior -- ver el comentario de FRACCION_RADIO_ETIQUETA
+        // más arriba para el porqué de estos valores específicos.
+        const pMid = puntoPolar(rInt + FRACCION_RADIO_ETIQUETA * (rExt - rInt), angulo);
+        const margenInsignia = modo === 'mayor' ? MARGEN_INSIGNIA_BORDE_MAYOR : MARGEN_INSIGNIA_BORDE_MENOR;
+        const radioInsignia = modo === 'mayor' ? INSIGNIA_RADIO_MAYOR : INSIGNIA_RADIO_MENOR;
+        const fuenteInsignia = modo === 'mayor' ? INSIGNIA_FUENTE_MAYOR : INSIGNIA_FUENTE_MENOR;
+        const pIns = puntoPolar(rExt - margenInsignia, angulo);
         const idBase = idPrefix + '-' + posicion + '-' + modo;
 
         const glow = crearSvg('path');
@@ -326,7 +351,7 @@ window.CirculoQuintas = (function () {
         insigniaCirculo.setAttribute('id', idBase + '-insignia-circulo');
         insigniaCirculo.setAttribute('cx', pIns.x);
         insigniaCirculo.setAttribute('cy', pIns.y);
-        insigniaCirculo.setAttribute('r', 9);
+        insigniaCirculo.setAttribute('r', radioInsignia);
         insigniaCirculo.setAttribute('class', 'circulo-quintas__insignia-circulo');
         insigniaCirculo.style.fill = 'var(--surface)';
         insigniaCirculo.style.stroke = COLOR_RELACION;
@@ -344,7 +369,7 @@ window.CirculoQuintas = (function () {
         insigniaTexto.setAttribute('text-anchor', 'middle');
         insigniaTexto.setAttribute('dominant-baseline', 'middle');
         insigniaTexto.setAttribute('class', 'circulo-quintas__insignia-texto');
-        insigniaTexto.style.fontSize = '9px';
+        insigniaTexto.style.fontSize = fuenteInsignia + 'px';
         insigniaTexto.style.fontWeight = '700';
         insigniaTexto.style.fill = COLOR_RELACION;
         insigniaTexto.style.opacity = '0';
