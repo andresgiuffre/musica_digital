@@ -1,6 +1,8 @@
 import os
 import logging
 
+from django.conf import settings
+
 logger = logging.getLogger(__name__)
 
 # Ver plan de la sesión que introdujo esto para la justificación completa: GeoLite2
@@ -10,21 +12,64 @@ logger = logging.getLogger(__name__)
 # FUERA del repo (mismo patrón que SCORE_FILE_ENCRYPTION_KEY: se genera/descarga una vez,
 # nunca se commitea), la ruta se lee de GEOIP_DB_PATH. Si falta el archivo, o el lookup
 # falla por cualquier motivo (IP privada/local en dev, IP malformada, archivo corrupto),
-# resolver_region() cae directo al selector manual sin crashear -- geoip acá es
-# puramente una sugerencia de default, nunca un gate.
+# resolver_region() cae directo al default genérico sin crashear.
 _DB_PATH_ENV = 'GEOIP_DB_PATH'
 
 PAISES_ARS = {'AR'}
 
 
 def _obtener_ip_cliente(request):
-    # X-Forwarded-For: PythonAnywhere termina TLS en su propio proxy (ver
-    # SECURE_PROXY_SSL_HEADER en config/settings.py, mismo motivo) -- REMOTE_ADDR sin
-    # esto sería la IP del proxy, no la del usuario real.
+    """
+    IP real del cliente detrás del proxy de PythonAnywhere -- esta función es la única
+    frontera de confianza de todo el módulo, así que lo que lea de acá tiene que ser lo
+    que el PROXY puso, nunca algo que un cliente pueda inyectar.
+
+    Confirmado contra la documentación oficial de PythonAnywhere
+    (https://help.pythonanywhere.com/pages/WebAppClientIPAddresses/), citada tal cual:
+    "Our loadbalancer puts the real IP address that we received the request from into
+    the X-Real-IP header" -- y sobre X-Forwarded-For: "malicious or broken clients or
+    proxies anywhere between the client and your web app can put anything they want in
+    there [...] The only thing we at PythonAnywhere can guarantee is the last item on
+    the list" (la lista es cliente-primero, proxies-intermedios-en-el-medio,
+    PythonAnywhere-al-final).
+
+    Antes, este código hacía `forwarded.split(',')[0].strip()` -- el PRIMER valor, que
+    es exactamente el que un cliente puede falsificar mandando su propio header
+    X-Forwarded-For (confirmado real, no hipotético -- ver el test con headers
+    falsificados en pagos/tests.py). Ahora: X-Real-IP primero (PythonAnywhere lo pone
+    él mismo, no es una lista que un cliente pueda "agregarle" un valor por delante); si
+    no está presente (dev local sin ese proxy, u otro hosting futuro), se usa el ÚLTIMO
+    valor de X-Forwarded-For -- el único que PythonAnywhere garantiza por escrito --,
+    nunca el primero. REMOTE_ADDR como último recurso (runserver sin ningún proxy
+    adelante, donde Django ya ve la conexión real directamente).
+    """
+    x_real_ip = request.META.get('HTTP_X_REAL_IP')
+    if x_real_ip:
+        return x_real_ip.strip()
+
     forwarded = request.META.get('HTTP_X_FORWARDED_FOR')
     if forwarded:
-        return forwarded.split(',')[0].strip()
+        return forwarded.split(',')[-1].strip()
+
     return request.META.get('REMOTE_ADDR')
+
+
+def _override_de_region_permitido(request):
+    """
+    El override manual ?region=AR/?region=OTHER (ver resolver_region) sólo se respeta
+    para un superusuario, o para cualquier usuario si PAGOS_REGION_OVERRIDE_PERMITIDO
+    (settings, default False) está prendido -- cambio de diseño explícito: la
+    moneda/proveedor de un usuario común se decide SOLO por el país detectado, nunca por
+    un parámetro que el propio cliente controla. PAGOS_REGION_OVERRIDE_PERMITIDO es una
+    setting aparte, no DJANGO_DEBUG -- mismo criterio ya establecido para PAGOS_MODO
+    (ver CLAUDE.md): mezclar DEBUG con una decisión de pagos deja la puerta abierta a que
+    alguien prenda DEBUG por un motivo no relacionado y, sin darse cuenta, habilite el
+    override de región también.
+    """
+    usuario = getattr(request, 'user', None)
+    if usuario is not None and getattr(usuario, 'is_authenticated', False) and getattr(usuario, 'is_superuser', False):
+        return True
+    return settings.PAGOS_REGION_OVERRIDE_PERMITIDO
 
 
 def _pais_desde_ip(ip):
@@ -47,19 +92,23 @@ def _pais_desde_ip(ip):
 
 def resolver_region(request):
     """
-    Devuelve (region_code, moneda, proveedor) para precargar el checkout -- SIEMPRE una
-    sugerencia, nunca un gate: el checkout debe ofrecer igual la opción manual de elegir
-    el otro proveedor/moneda (un usuario detrás de VPN/proxy corporativo/viajando no debe
-    quedar nunca bloqueado por una mala detección).
+    Devuelve (region_code, moneda, proveedor) -- decisión SOLO por el país detectado vía
+    IP (geoip); el usuario común no puede elegir moneda/proveedor a mano (cambio de
+    diseño explícito, ver el plan de la sesión que lo introdujo). Mismo valor para
+    checkout_iniciar_plan/checkout_iniciar_curso y para la página de planes -- un único
+    lugar que decide esto, nunca una segunda lectura ad hoc de la IP en otro lado.
 
-    Override manual: si la request trae ?region=AR o ?region=OTHER (querystring en
-    checkout_iniciar_*, ver pagos/views.py), se respeta eso directo sin consultar geoip.
+    Override manual ?region=AR/?region=OTHER: existe SOLO para poder probar el otro lado
+    del mundo sin viajar -- ver _override_de_region_permitido() para quién puede usarlo
+    (superusuario, o cualquiera si PAGOS_REGION_OVERRIDE_PERMITIDO está prendido). Para
+    cualquier otro usuario, ese parámetro se ignora directo, ni siquiera se lee.
     """
     override = request.GET.get('region')
-    if override == 'AR':
-        return 'AR', 'ARS', 'mercadopago'
-    if override == 'OTHER':
-        return 'OTHER', 'USD', 'paypal'
+    if override and _override_de_region_permitido(request):
+        if override == 'AR':
+            return 'AR', 'ARS', 'mercadopago'
+        if override == 'OTHER':
+            return 'OTHER', 'USD', 'paypal'
 
     ip = _obtener_ip_cliente(request)
     pais = _pais_desde_ip(ip) if ip else None

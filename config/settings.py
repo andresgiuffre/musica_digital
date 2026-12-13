@@ -301,3 +301,14 @@ PAGOS_VENTAS_HABILITADAS = os.environ.get('PAGOS_VENTAS_HABILITADAS', 'False') =
 # sin configurar, la página simplemente no muestra el mailto (texto plano en su lugar),
 # nunca un link roto a 'mailto:'.
 PAGOS_EMAIL_CONTACTO = os.environ.get('PAGOS_EMAIL_CONTACTO', '')
+
+# Cambio de diseño explícito: la moneda/proveedor de un usuario se decide SOLO por el
+# país detectado por geoip (pagos/geo.py:resolver_region()) -- un usuario común no puede
+# elegirlo a mano. El override ?region=AR/?region=OTHER sigue existiendo (hace falta
+# poder probar el otro lado del mundo sin viajar), pero solo lo puede usar un
+# superusuario, o cualquiera si esta setting está prendida -- pensada para un entorno de
+# desarrollo propio, nunca para producción. Independiente de DJANGO_DEBUG a propósito,
+# mismo criterio ya usado para PAGOS_MODO: mezclar DEBUG con una decisión de pagos deja
+# la puerta abierta a que alguien prenda DEBUG por un motivo no relacionado y habilite
+# esto sin darse cuenta.
+PAGOS_REGION_OVERRIDE_PERMITIDO = os.environ.get('PAGOS_REGION_OVERRIDE_PERMITIDO', 'False') == 'True'

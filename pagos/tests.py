@@ -1,10 +1,11 @@
 from unittest.mock import patch
 
-from django.contrib.auth.models import User
-from django.test import TestCase, override_settings
+from django.contrib.auth.models import AnonymousUser, User
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 
 from pagos.access import suscripcion_vigente, tema_es_accesible, tiene_acceso
+from pagos.geo import _obtener_ip_cliente, resolver_region
 
 
 class AccesoSuperusuarioTests(TestCase):
@@ -280,12 +281,19 @@ class PagosVentasHabilitadasTests(TestCase):
         mock_resolver.assert_called_once()
 
 
+@override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=True)
 class PlanesPaginaTests(TestCase):
     """
     pagos/views.py:planes() -- comparación de planes, moneda resuelta, y estado real del
     usuario. Cubre exactamente lo pedido: interruptor de ventas apagado/encendido;
     usuario sin plan, con plan vigente y con plan vencido; ARS y USD; plan con y sin
     plan_id del proveedor.
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=True) a nivel de clase: estos
+    tests usan ?region= para controlar deterministicamente qué moneda/proveedor resuelve
+    la página (sin esto, un usuario común no superusuario ya no puede pisar la detección
+    por IP -- ver ResolverRegionOverrideTests más abajo para ESE comportamiento en sí).
+    Acá se prueba la lógica de la propia vista `planes`, no el gate del override.
     """
 
     @classmethod
@@ -451,3 +459,143 @@ class PlanesPaginaTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(list(resp.context['planes_data']), [])
         self.assertContains(resp, 'Todavía no hay planes disponibles.')
+
+
+class ObtenerIpClienteTests(TestCase):
+    """
+    pagos/geo.py:_obtener_ip_cliente() -- confirmado contra la documentación real de
+    PythonAnywhere (https://help.pythonanywhere.com/pages/WebAppClientIPAddresses/):
+    X-Real-IP lo pone el propio load balancer; de la lista de X-Forwarded-For (cliente
+    primero, PythonAnywhere al final) solo el ÚLTIMO valor está garantizado. El bug real
+    que esto reemplaza tomaba el PRIMER valor de X-Forwarded-For -- exactamente el que un
+    cliente puede falsificar mandando su propio header.
+    """
+
+    def _request(self, headers=None, remote_addr=None):
+        factory = RequestFactory()
+        extra = {}
+        if headers:
+            extra.update(headers)
+        if remote_addr:
+            extra['REMOTE_ADDR'] = remote_addr
+        return factory.get('/pagos/planes/', **extra)
+
+    def test_usa_x_real_ip_cuando_esta_presente(self):
+        request = self._request({'HTTP_X_REAL_IP': '200.1.2.3', 'HTTP_X_FORWARDED_FOR': '9.9.9.9'})
+        self.assertEqual(_obtener_ip_cliente(request), '200.1.2.3')
+
+    def test_sin_x_real_ip_usa_el_ultimo_valor_de_x_forwarded_for(self):
+        request = self._request({'HTTP_X_FORWARDED_FOR': '9.9.9.9, 200.1.2.3'})
+        self.assertEqual(_obtener_ip_cliente(request), '200.1.2.3')
+
+    def test_x_forwarded_for_de_un_solo_valor(self):
+        request = self._request({'HTTP_X_FORWARDED_FOR': '200.1.2.3'})
+        self.assertEqual(_obtener_ip_cliente(request), '200.1.2.3')
+
+    def test_sin_ningun_header_usa_remote_addr(self):
+        request = self._request(remote_addr='200.1.2.3')
+        self.assertEqual(_obtener_ip_cliente(request), '200.1.2.3')
+
+    def test_cliente_no_puede_falsificar_su_ip_con_x_forwarded_for(self):
+        """
+        Ataque real: un cliente manda su PROPIO header X-Forwarded-For con una IP falsa
+        (pretendiendo estar en Argentina, por ejemplo) ANTES de que llegue al load
+        balancer de PythonAnywhere -- que a su vez agrega la IP real de conexión al
+        final de la lista (comportamiento nginx estándar, $proxy_add_x_forwarded_for,
+        y consistente con la garantía escrita de PythonAnywhere sobre "el último valor").
+        El resultado tiene que ser la IP real (la última), nunca la que el cliente
+        intentó colar primero.
+        """
+        ip_falsa_del_cliente = '1.1.1.1'
+        ip_real_de_conexion = '200.1.2.3'
+        request = self._request({'HTTP_X_FORWARDED_FOR': f'{ip_falsa_del_cliente}, {ip_real_de_conexion}'})
+        ip_resuelta = _obtener_ip_cliente(request)
+        self.assertEqual(ip_resuelta, ip_real_de_conexion)
+        self.assertNotEqual(ip_resuelta, ip_falsa_del_cliente)
+
+
+class ResolverRegionOverrideTests(TestCase):
+    """
+    El override manual ?region=AR/?region=OTHER solo debe respetarse para un
+    superusuario, o para cualquiera si PAGOS_REGION_OVERRIDE_PERMITIDO (default False)
+    está prendido -- un usuario común no puede elegir moneda/proveedor a mano. En este
+    entorno de test no hay GEOIP_DB_PATH configurado, así que _pais_desde_ip() siempre
+    devuelve None y la detección por IP siempre cae al default ('OTHER', 'USD',
+    'paypal') -- eso es justo lo que permite distinguir los casos: si el override NO se
+    respeta, el resultado es siempre ('OTHER', 'USD', 'paypal') sin importar qué diga
+    ?region=; si SÍ se respeta, ?region=AR cambia el resultado a ('AR', 'ARS',
+    'mercadopago').
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario_comun = User.objects.create_user(username='region_override_comun', password='x')
+        cls.superusuario = User.objects.create_user(username='region_override_super', password='x', is_superuser=True)
+
+    def _request(self, usuario, region):
+        request = RequestFactory().get(f'/pagos/planes/?region={region}')
+        request.user = usuario
+        return request
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
+    def test_usuario_comun_con_setting_apagada_el_override_se_ignora(self):
+        request = self._request(self.usuario_comun, 'AR')
+        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal'))
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=True)
+    def test_usuario_comun_con_setting_prendida_el_override_funciona(self):
+        request = self._request(self.usuario_comun, 'AR')
+        self.assertEqual(resolver_region(request), ('AR', 'ARS', 'mercadopago'))
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
+    def test_superusuario_el_override_funciona_aunque_la_setting_este_apagada(self):
+        request = self._request(self.superusuario, 'AR')
+        self.assertEqual(resolver_region(request), ('AR', 'ARS', 'mercadopago'))
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
+    def test_usuario_anonimo_con_setting_apagada_el_override_se_ignora(self):
+        request = RequestFactory().get('/pagos/planes/?region=AR')
+        request.user = AnonymousUser()
+        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal'))
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
+    def test_region_falsificada_por_header_x_forwarded_for_no_cambia_el_resultado_de_un_usuario_comun(self):
+        """Combinación de los dos puntos: un usuario común, sin el setting de desarrollo,
+        no puede torcer la región ni por ?region= ni mandando un X-Forwarded-For
+        falsificado -- ambos caminos tienen que dar lo mismo que sin ningún intento."""
+        request = RequestFactory().get(
+            '/pagos/planes/?region=AR', HTTP_X_FORWARDED_FOR='1.2.3.4, 200.1.2.3',
+        )
+        request.user = self.usuario_comun
+        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal'))
+
+
+class ResolverRegionPaisTests(TestCase):
+    """
+    resolver_region() por país detectado (point 5 del pedido) -- mockeando
+    _pais_desde_ip() directamente, porque este entorno de test no tiene un .mmdb real
+    (GEOIP_DB_PATH sin configurar). AR -> ARS/mercadopago; cualquier otro país real ->
+    USD/paypal; país no determinable (None, el caso real de "sin GEOIP_DB_PATH" o "IP no
+    encontrada en la base") -> USD/paypal también -- ya era así, cubierto acá con un test
+    explícito en vez de dar por sentado que seguía siéndolo.
+    """
+
+    def _request(self):
+        request = RequestFactory().get('/pagos/planes/')
+        request.user = AnonymousUser()
+        return request
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
+    def test_pais_ar_resuelve_a_mercadopago(self):
+        with patch('pagos.geo._pais_desde_ip', return_value='AR'):
+            self.assertEqual(resolver_region(self._request()), ('AR', 'ARS', 'mercadopago'))
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
+    def test_otro_pais_resuelve_a_paypal(self):
+        with patch('pagos.geo._pais_desde_ip', return_value='FR'):
+            self.assertEqual(resolver_region(self._request()), ('OTHER', 'USD', 'paypal'))
+
+    @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
+    def test_pais_no_determinable_resuelve_a_paypal(self):
+        with patch('pagos.geo._pais_desde_ip', return_value=None):
+            self.assertEqual(resolver_region(self._request()), ('OTHER', 'USD', 'paypal'))

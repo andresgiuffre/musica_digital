@@ -112,13 +112,16 @@ def checkout_iniciar_curso(request, curso_codigo):
 def planes(request):
     """
     Página de precios -- comparación Básico/Pro, precio en la moneda resuelta para este
-    usuario (misma resolver_region() que usa el checkout, con el mismo override manual
-    ?region=AR/?region=OTHER, nunca una detección separada), y el estado real de su
-    suscripción si tiene una. Nunca otorga ni inicia nada acá -- cada link "Elegir" apunta
-    a checkout_iniciar_plan, que es quien de verdad aplica todos los gates (interruptor de
-    ventas, anti-doble-suscripción, configuración de proveedor). El `region` resuelto acá
-    viaja como querystring en cada link de "Elegir" para que la elección manual del
-    usuario en esta página no se vuelva a adivinar sola un paso después, en el checkout.
+    usuario (misma resolver_region() que usa el checkout -- un único lugar que decide
+    esto, nunca una detección separada), y el estado real de su suscripción si tiene una.
+    Nunca otorga ni inicia nada acá -- cada link "Elegir" apunta a checkout_iniciar_plan,
+    que es quien de verdad aplica todos los gates (interruptor de ventas, anti-doble-
+    suscripción, configuración de proveedor) y vuelve a llamar a resolver_region() con la
+    misma request, llegando al mismo resultado. Sin toggle de moneda ni ?region= en el
+    link de "Elegir" -- cambio de diseño explícito: el usuario común no elige moneda/
+    proveedor a mano, solo se decide por el país detectado (ver
+    pagos/geo.py:resolver_region() para el único mecanismo de excepción, acotado a
+    superusuarios o a un entorno de desarrollo).
 
     Upgrade/downgrade (cambiar de un plan a otro con una suscripción ya vigente) queda
     FUERA de esta v1 a propósito -- decisión explícita, no un olvido: no hay ningún flujo
@@ -128,8 +131,25 @@ def planes(request):
     a PAGOS_EMAIL_CONTACTO (settings) en vez de un botón -- nunca un link roto si esa
     variable no está configurada (se omite el mailto, queda solo el texto).
     """
+    from django.utils.translation import gettext as _trad
+
     region_code, moneda, proveedor = resolver_region(request)
     suscripcion = suscripcion_vigente(request.user)
+
+    # Leyenda de medio de pago por región -- ajustada a lo que se pudo confirmar
+    # investigando la documentación real de cada proveedor para SUSCRIPCIONES
+    # recurrentes (no pagos únicos), no asumido:
+    #   - MercadoPago (Preapproval): su propia documentación solo da "tarjeta de
+    #     crédito" como ejemplo de medio de pago de una suscripción -- no hay
+    #     confirmación de que admita débito para este flujo, así que no se menciona acá.
+    #   - PayPal (Subscriptions): pagar con tarjeta SIN cuenta de PayPal en una
+    #     suscripción no es el camino general -- requiere un alta aparte ("Advanced
+    #     Card Processing"/habilitar tarjetas sin cuenta), limitada a comercios de
+    #     EE.UU./Australia según la documentación de PayPal, y este proyecto no tiene
+    #     eso configurado. Varios reportes (no documentación oficial) coinciden en que
+    #     una suscripción común pide cuenta de PayPal. Por eso la leyenda dice
+    #     "cuenta de PayPal", no "tarjeta o PayPal".
+    medio_pago_texto = _trad("Tarjeta de crédito o cuenta de MercadoPago") if moneda == 'ARS' else _trad("Cuenta de PayPal")
 
     planes_data = []
     for plan in Plan.objects.filter(activo=True).order_by('precio_ars'):
@@ -143,15 +163,20 @@ def planes(request):
             # explícito -- ver el comentario grande en checkout_iniciar_plan).
             'disponible': settings.PAGOS_VENTAS_HABILITADAS and bool(plan_id_proveedor),
             'es_actual': suscripcion is not None and suscripcion.plan_id == plan.id,
-            'checkout_url': f"{reverse('checkout_iniciar_plan', args=[plan.codigo])}?region={region_code}",
+            # Sin ?region= -- la región se resuelve SOLO server-side, nunca por un
+            # parámetro que el cliente controla (cambio de diseño explícito). El link
+            # de "Elegir" apunta liso a checkout_iniciar_plan, que vuelve a llamar a
+            # resolver_region() con la misma request y llega exactamente al mismo
+            # resultado que ya se calculó acá arriba.
+            'checkout_url': reverse('checkout_iniciar_plan', args=[plan.codigo]),
         })
 
     return render(request, 'pagos/planes.html', {
         'planes_data': planes_data,
         'moneda': moneda,
-        'region_code': region_code,
         'suscripcion': suscripcion,
         'email_contacto': settings.PAGOS_EMAIL_CONTACTO,
+        'medio_pago_texto': medio_pago_texto,
     })
 
 

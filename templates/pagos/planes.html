@@ -6,20 +6,13 @@
 
 {% block extra_css %}
 <style>
-    .planes-gab__moneda { display: flex; justify-content: center; gap: 0.5rem; margin-bottom: 1.75rem; }
-    .planes-gab__moneda-btn {
-        border: 1px solid var(--line-input, #4a4a4a); background: transparent; color: var(--ink-soft);
-        border-radius: 999px; padding: 0.35rem 1rem; font-size: 0.8125rem; text-decoration: none;
-    }
-    .planes-gab__moneda-btn.is-active { border-color: var(--primary); color: var(--primary); background: var(--primary-tint); }
-    .planes-gab__moneda-btn:hover { text-decoration: none; border-color: var(--primary); color: var(--primary); }
-
     .planes-gab__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1.25rem; max-width: 56rem; margin: 0 auto 2rem; }
     .plan-gab { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.75rem 1.5rem; display: flex; flex-direction: column; }
     .plan-gab__nombre { font-size: 1.375rem; margin: 0 0 0.3rem; }
     .plan-gab__descripcion { color: var(--ink-soft); font-size: 0.875rem; margin: 0 0 1.1rem; min-height: 2.6em; }
     .plan-gab__precio { font-family: var(--font-display); font-size: 2.25rem; margin: 0 0 0.2rem; }
     .plan-gab__precio small { font-size: 1rem; color: var(--ink-soft); font-family: var(--font-body); }
+    .plan-gab__medio-pago { font-size: 0.75rem; color: var(--ink-soft); margin: 0 0 1.1rem; }
     .plan-gab__lista { list-style: none; margin: 0 0 1.5rem; padding: 0; font-size: 0.875rem; color: var(--ink); flex-grow: 1; }
     .plan-gab__lista li { padding: 0.3rem 0; display: flex; gap: 0.5rem; align-items: flex-start; }
     .plan-gab__lista svg { width: 1.1rem; height: 1.1rem; flex-shrink: 0; color: var(--primary); margin-top: 0.1rem; }
@@ -56,15 +49,11 @@
     </p>
 
     {% comment %}
-    Toggle de moneda: mismo override manual ?region=AR/?region=OTHER que ya acepta
-    resolver_region() en el checkout (pagos/geo.py) -- nunca una segunda forma de elegir
-    moneda. Recarga simple de la propia página, sin JS: mismo criterio que el resto del
-    sitio (nada de estado de preferencia en el cliente para esto).
+    Sin toggle de moneda -- cambio de diseño explícito: la moneda/proveedor se decide
+    SOLO por el país detectado (pagos/geo.py:resolver_region()), el usuario común no
+    puede elegirlo acá. La leyenda del medio de pago (medio_pago_texto, calculada en la
+    vista) ya refleja la moneda resuelta para este pedido.
     {% endcomment %}
-    <div class="planes-gab__moneda">
-        <a href="?region=AR" class="planes-gab__moneda-btn {% if moneda == 'ARS' %}is-active{% endif %}">{% trans "Precios en pesos argentinos (ARS)" %}</a>
-        <a href="?region=OTHER" class="planes-gab__moneda-btn {% if moneda == 'USD' %}is-active{% endif %}">{% trans "Prices in US dollars (USD)" %}</a>
-    </div>
 
     {% if planes_data %}
     <div class="planes-gab__grid">
@@ -76,6 +65,7 @@
                 {% if moneda == 'ARS' %}AR$ {{ p.precio }}{% else %}US$ {{ p.precio }}{% endif %}
                 <small>{% trans "/ mes" %}</small>
             </p>
+            <p class="plan-gab__medio-pago">{{ medio_pago_texto }}</p>
             <ul class="plan-gab__lista">
                 <li>
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd" /></svg>
@@ -130,7 +120,7 @@
         </details>
         <details>
             <summary>{% trans "¿En qué moneda se cobra?" %}</summary>
-            <p>{% trans "En pesos argentinos si pagás con MercadoPago, o en dólares si pagás con PayPal. Podés elegir cuál ver arriba." %}</p>
+            <p>{% trans "En pesos argentinos con MercadoPago si estás en Argentina, o en dólares con PayPal si estás en cualquier otro país -- se detecta automáticamente, no hace falta elegirlo." %}</p>
         </details>
         <details>
             <summary>{% trans "¿Puedo comprar un solo curso en vez de suscribirme?" %}</summary>
