@@ -3395,3 +3395,155 @@ class MidiHubTileAccesoTests(TestCase):
         html = resp.content.decode('utf-8')
         self.assertIn('href="/midi-trainer/armonia/"', html)
         self.assertNotIn('aria-disabled="true"', html)
+
+
+class CursoExportarPdfAccesoTests(TestCase):
+    """
+    curso_exportar_pdf/curso_exportar_pdf_temas: el PDF solo puede incluir
+    Temas de Lectura a los que el usuario tiene acceso real (tema_es_accesible),
+    nunca "cualquier logueado exporta cualquier curso completo". Cubre las
+    mismas 7 personas de CursosAccesoTests contra el endpoint real del PDF
+    (no solo contra tema_detail) -- "anónimo", "sin suscripción", "Básico
+    sin compra", "Básico con el curso", "Pro", "curso gratuito" y
+    "superusuario".
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from trainer.models import Curso, Grado, Tema, BloqueContenido
+
+        cls.user_sin_sub = User.objects.create_user(username='pdf_sin_sub', password='x')
+        cls.user_basico = User.objects.create_user(username='pdf_basico', password='x')
+        cls.user_pro = User.objects.create_user(username='pdf_pro', password='x')
+        cls.user_super = User.objects.create_user(username='pdf_admin', password='x', is_superuser=True)
+
+        cls.curso_pago = Curso.objects.create(nombre='Curso PDF pago', codigo='curso-pdf-pago', es_gratuito=False)
+        grado = Grado.objects.create(curso=cls.curso_pago, numero=0, titulo='Grado 0')
+        cls.tema_pago = Tema.objects.create(grado=grado, titulo='Tema PDF', slug='tema-pdf', es_muestra_gratuita=False)
+        BloqueContenido.objects.create(tema=cls.tema_pago, tipo=BloqueContenido.TEXTO, texto_markdown='Contenido de prueba.')
+
+        cls.curso_gratis = Curso.objects.create(nombre='Curso PDF gratis', codigo='curso-pdf-gratis', es_gratuito=True)
+        grado_gratis = Grado.objects.create(curso=cls.curso_gratis, numero=0, titulo='Grado 0')
+        tema_gratis = Tema.objects.create(grado=grado_gratis, titulo='Tema PDF gratis', slug='tema-pdf-gratis')
+        BloqueContenido.objects.create(tema=tema_gratis, tipo=BloqueContenido.TEXTO, texto_markdown='Contenido gratis.')
+
+    def _comprar_curso_pago(self, user):
+        from pagos.models import CompraIndividual
+        CompraIndividual.objects.create(
+            usuario=user, curso_codigo=self.curso_pago.codigo, proveedor='mercadopago',
+            id_externo='compra_pdf_%s' % user.username, moneda='ARS', precio_pagado=0,
+        )
+
+    def _suscribir_pro(self, user):
+        from pagos.models import Plan, Suscripcion
+        from django.utils import timezone
+        import datetime
+        plan = Plan.objects.create(
+            codigo='plan_pdf_pro_%s' % user.username, nombre='Pro', precio_ars=0, precio_usd=0,
+            incluye_todos_los_cursos=True,
+        )
+        Suscripcion.objects.create(
+            usuario=user, plan=plan, proveedor='mercadopago', id_externo='sub_pdf_pro_%s' % user.username,
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=30),
+        )
+
+    def test_anonimo_redirige_a_login(self):
+        resp = self.client.get(reverse('curso_exportar_pdf', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/login/', resp.url)
+        resp = self.client.get(reverse('curso_exportar_pdf_temas', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 302)
+
+    def test_sin_suscripcion_403_acceso_requerido(self):
+        self.client.force_login(self.user_sin_sub)
+        resp = self.client.get(reverse('curso_exportar_pdf', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 403)
+        self.assertTemplateUsed(resp, 'pagos/acceso_requerido.html')
+
+        resp = self.client.get(reverse('curso_exportar_pdf_temas', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['urls'], [])
+
+    def test_basico_sin_compra_403(self):
+        from pagos.models import Plan, Suscripcion
+        from django.utils import timezone
+        import datetime
+        plan_basico = Plan.objects.create(codigo='plan_pdf_basico', nombre='Básico', precio_ars=0, precio_usd=0, incluye_todos_los_cursos=False)
+        Suscripcion.objects.create(
+            usuario=self.user_basico, plan=plan_basico, proveedor='mercadopago', id_externo='sub_pdf_basico',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=30),
+        )
+        self.client.force_login(self.user_basico)
+        resp = self.client.get(reverse('curso_exportar_pdf', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 403)
+        self.assertTemplateUsed(resp, 'pagos/acceso_requerido.html')
+
+    def test_basico_con_el_curso_comprado_200(self):
+        self._comprar_curso_pago(self.user_basico)
+        self.client.force_login(self.user_basico)
+        resp = self.client.get(reverse('curso_exportar_pdf', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'application/pdf')
+
+        resp = self.client.get(reverse('curso_exportar_pdf_temas', args=[self.curso_pago.id]))
+        self.assertEqual(len(resp.json()['urls']), 1)
+
+    def test_pro_200_sin_comprar_nada(self):
+        self._suscribir_pro(self.user_pro)
+        self.client.force_login(self.user_pro)
+        resp = self.client.get(reverse('curso_exportar_pdf', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'application/pdf')
+
+    def test_curso_gratuito_200_sin_nada(self):
+        self.client.force_login(self.user_sin_sub)
+        resp = self.client.get(reverse('curso_exportar_pdf', args=[self.curso_gratis.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'application/pdf')
+
+    def test_superusuario_200_sin_nada(self):
+        self.client.force_login(self.user_super)
+        resp = self.client.get(reverse('curso_exportar_pdf', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'application/pdf')
+
+    def test_tema_sin_acceso_no_deja_rastro_en_el_pdf(self):
+        """
+        Curso con un Tema accesible (muestra gratuita) y uno NO accesible --
+        el PDF tiene que generarse (hay al menos un Tema accesible), pero
+        sin ningún rastro real del Tema bloqueado: ni su título en el
+        índice/cuerpo, ni el texto de su único bloque. Se verifica sobre el
+        TEXTO real extraído del PDF con pypdf, no sobre el HTML intermedio
+        -- es lo que de verdad recibe quien lo abre.
+        """
+        import pypdf
+        import io as io_mod
+        from trainer.models import Curso, Grado, Tema, BloqueContenido
+
+        curso = Curso.objects.create(nombre='Curso mixto', codigo='curso-pdf-mixto', es_gratuito=False)
+        grado = Grado.objects.create(curso=curso, numero=0, titulo='Grado 0')
+        tema_libre = Tema.objects.create(grado=grado, titulo='TemaLibreVisible', slug='tema-libre', es_muestra_gratuita=True)
+        BloqueContenido.objects.create(tema=tema_libre, tipo=BloqueContenido.TEXTO, texto_markdown='TextoLibreVisible contenido.')
+        tema_bloqueado = Tema.objects.create(grado=grado, orden=1, titulo='TemaBloqueadoSecreto', slug='tema-secreto', es_muestra_gratuita=False)
+        BloqueContenido.objects.create(tema=tema_bloqueado, tipo=BloqueContenido.TEXTO, texto_markdown='TextoSecretoNuncaDeberiaAparecer.')
+
+        self.client.force_login(self.user_sin_sub)
+        resp = self.client.get(reverse('curso_exportar_pdf', args=[curso.id]))
+        self.assertEqual(resp.status_code, 200)
+
+        lector = pypdf.PdfReader(io_mod.BytesIO(resp.content))
+        texto_completo = '\n'.join(pagina.extract_text() or '' for pagina in lector.pages)
+
+        self.assertIn('TemaLibreVisible', texto_completo)
+        self.assertIn('TextoLibreVisible', texto_completo)
+        self.assertNotIn('TemaBloqueadoSecreto', texto_completo)
+        self.assertNotIn('TextoSecretoNuncaDeberiaAparecer', texto_completo)
+
+        # Tampoco en la lista JSON que alimenta el capturador del frontend.
+        resp_temas = self.client.get(reverse('curso_exportar_pdf_temas', args=[curso.id]))
+        urls = resp_temas.json()['urls']
+        self.assertEqual(len(urls), 1)
+        self.assertIn('tema-libre', urls[0])
+        self.assertNotIn('tema-secreto', urls[0])

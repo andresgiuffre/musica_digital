@@ -308,6 +308,13 @@ body.gabinete .btn-gab--secondary { background: var(--surface); color: var(--ink
 body.gabinete .btn-gab--secondary:hover { border-color: var(--primary); color: var(--primary); text-decoration: none; }
 body.gabinete .btn-gab--on-dark { background: var(--on-dark); color: var(--dark-panel); }
 body.gabinete .btn-gab--on-dark:hover { background: var(--rose); text-decoration: none; }
+/* Bloqueado por acceso (ej. "Descargar PDF" sin ningún Tema accesible, ver
+   curso_detail.html) -- mismo criterio visual que .midi-gab__tile.disabled:
+   atenuado, sin la elevación/sombra de hover (la pseudo-clase :disabled ya
+   hace el resto -- no clickeable, fuera del orden de tabulación, anunciado
+   por lectores de pantalla). */
+body.gabinete .btn-gab:disabled { opacity: 0.55; cursor: default; }
+body.gabinete .btn-gab:disabled:hover { transform: none; box-shadow: none; border-color: var(--line-input); color: var(--ink); }
 
 /* ---------- Volver -- un paso atrás en la jerarquía de la página (no
    necesariamente al Panel), reusada en todas las pantallas de contenido.

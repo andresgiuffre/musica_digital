@@ -2668,7 +2668,7 @@ def cursos_list(request):
 
 @login_required
 def curso_detail(request, curso_id):
-    from .models import Curso
+    from .models import Curso, Tema
     from pagos.access import tema_es_accesible
     curso = get_object_or_404(Curso, id=curso_id, activo=True)
     # Vitrina también acá: título/descripción/temario se ven siempre, incluso
@@ -2679,12 +2679,21 @@ def curso_detail(request, curso_id):
     # verdad hace cumplir el acceso (ver ahí) y muestra la pantalla de acceso
     # requerido -- no hace falta una URL ni una decisión de ruteo aparte acá.
     grados = list(curso.grados.filter(activo=True))
+    # El botón "Descargar PDF" se bloquea si no hay NINGÚN Tema de tipo
+    # Lectura accesible -- el PDF del libro solo incluye ese tipo (ver
+    # curso_exportar_pdf), así que un Tema de Práctica accesible no cuenta
+    # acá aunque sí cuente para el candado de cada fila de más arriba.
+    pdf_habilitado = False
     for grado in grados:
         temas = list(grado.temas.filter(activo=True))
         for tema in temas:
             tema.bloqueado = not tema_es_accesible(request.user, tema)
+            if not tema.bloqueado and tema.tipo == Tema.TIPO_LECTURA:
+                pdf_habilitado = True
         grado.temas_para_mostrar = temas
-    return render(request, 'trainer/curso_detail.html', {'curso': curso, 'grados': grados})
+    return render(request, 'trainer/curso_detail.html', {
+        'curso': curso, 'grados': grados, 'pdf_habilitado': pdf_habilitado,
+    })
 
 
 _FUENTE_UNICODE_PDF_REGISTRADA = False
@@ -2940,14 +2949,26 @@ def curso_exportar_pdf_temas(request, curso_id):
     (ver curso_exportar_pdf) -- mismo filtro de Temas de tipo Lectura que
     ese endpoint (ver ahí el porqué de excluir Práctica), calculado acá una
     sola vez para que el frontend no tenga que reimplementar la regla.
+
+    También filtra por tema_es_accesible() -- mismo criterio que
+    curso_exportar_pdf, para que el capturador del frontend nunca visite
+    (ni de paso, en el iframe oculto) un Tema que el PDF final va a excluir
+    igual. No devuelve 403 si el curso entero queda sin ningún Tema
+    accesible -- es solo una lista de soporte para el capturador, que ya
+    tolera una lista vacía (no hay nada que precapturar); curso_exportar_pdf
+    es quien decide si hay que mostrar la pantalla de acceso requerido.
     """
     from .models import Curso, Tema
+    from pagos.access import tema_es_accesible
     curso = get_object_or_404(Curso, id=curso_id, activo=True)
     temas = (
         Tema.objects.filter(grado__curso=curso, grado__activo=True, activo=True, tipo=Tema.TIPO_LECTURA)
         .select_related('grado')
     )
-    urls = [reverse('tema_detail', args=[curso.id, tema.grado.numero, tema.slug]) for tema in temas]
+    urls = [
+        reverse('tema_detail', args=[curso.id, tema.grado.numero, tema.slug])
+        for tema in temas if tema_es_accesible(request.user, tema)
+    ]
     return JsonResponse({'urls': urls})
 
 
@@ -2995,12 +3016,35 @@ def curso_exportar_pdf(request, curso_id):
     from django.utils.translation import gettext as _
     from .models import Curso, CursoPdfPagina, Tema, BloqueContenido
     from .services import render_markdown_seguro
+    from pagos.access import tema_es_accesible
 
     if _demasiadas_exportaciones_pdf(request.user):
         return HttpResponse(
             _('Ya generaste varios PDFs en poco tiempo. Esperá unos minutos y probá de nuevo.'),
             status=429, content_type='text/plain; charset=utf-8',
         )
+
+    curso = get_object_or_404(Curso, id=curso_id, activo=True)
+
+    # Gate de acceso ANTES de cualquier trabajo pesado (fuentes, dos pasadas
+    # de xhtml2pdf): el PDF solo puede incluir temas a los que el usuario
+    # realmente tiene acceso (mismo tema_es_accesible() que tema_detail), y
+    # si no queda ninguno, es la misma pantalla de acceso requerido que el
+    # resto del sitio -- nunca un PDF vacío ni un 500. Se resuelve una sola
+    # vez acá y se reutiliza más abajo para no recorrer dos veces la misma
+    # lista de Temas.
+    temas_lectura_accesibles_por_grado = {}
+    hay_algun_tema_accesible = False
+    for grado in curso.grados.filter(activo=True):
+        temas = [
+            t for t in grado.temas.filter(activo=True, tipo=Tema.TIPO_LECTURA)
+            if tema_es_accesible(request.user, t)
+        ]
+        temas_lectura_accesibles_por_grado[grado.id] = temas
+        if temas:
+            hay_algun_tema_accesible = True
+    if not hay_algun_tema_accesible:
+        return render(request, 'pagos/acceso_requerido.html', {'curso': curso}, status=403)
 
     _asegurar_fuente_unicode_pdf()
     _neutralizar_limite_95_imagenes_pdf()
@@ -3014,8 +3058,6 @@ def curso_exportar_pdf(request, curso_id):
         except (ValueError, TypeError):
             imagenes_partitura = {}
 
-    curso = get_object_or_404(Curso, id=curso_id, activo=True)
-
     # Portada/contratapa/créditos/cierre (ver CursoPdfPagina) -- rutas de
     # disco directas, el render corre en el mismo proceso, mismo patrón ya
     # usado acá abajo para bloque.imagen_pdf_path.
@@ -3026,10 +3068,18 @@ def curso_exportar_pdf(request, curso_id):
     for pagina in paginas_creditos + paginas_cierre:
         pagina.html_renderizado = render_markdown_seguro(pagina.texto_markdown_mostrado)
 
+    # Los grados en sí NO se excluyen aunque queden sin ningún tema
+    # accesible -- mismo comportamiento preexistente que un grado 100%
+    # Práctica (ya quedaba con temas_activos vacío antes de este cambio, y
+    # el template ya lo tolera: encabezado + entrada de índice sin ningún
+    # Tema debajo). Cambiar eso sería una decisión nueva, no la filtrada
+    # por acceso que se pidió acá.
     grados = list(curso.grados.filter(activo=True))
     for grado in grados:
-        # Temas de Práctica excluidos -- ver docstring.
-        temas_activos = list(grado.temas.filter(activo=True, tipo=Tema.TIPO_LECTURA))
+        # Temas de Práctica excluidos -- ver docstring. Temas sin acceso
+        # también -- ver el gate más arriba; ya vienen resueltos en
+        # temas_lectura_accesibles_por_grado, no se vuelve a filtrar acá.
+        temas_activos = temas_lectura_accesibles_por_grado[grado.id]
         for tema in temas_activos:
             bloques_pdf = []
             for bloque in tema.bloques.all():

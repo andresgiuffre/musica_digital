@@ -67,6 +67,7 @@ se muestra en el idioma de sesión real -- base.html ya cae a LANGUAGE_CODE.
     <h1 style="font-size: clamp(2rem, 4vw, 2.5rem); margin-bottom: 0.5rem;">{{ curso.nombre_mostrado }}</h1>
     <p style="color: var(--ink-soft); max-width: 55ch; margin-bottom: 1rem;">{{ curso.descripcion_corta_mostrado }}</p>
 
+    {% if pdf_habilitado %}
     <button type="button" id="btn-exportar-pdf" class="btn-gab btn-gab--secondary" style="margin-bottom: 1.75rem;"
         data-exportar-pdf-url="{% url 'curso_exportar_pdf' curso.id %}"
         data-exportar-pdf-temas-url="{% url 'curso_exportar_pdf_temas' curso.id %}"
@@ -78,6 +79,22 @@ se muestra en el idioma de sesión real -- base.html ya cae a LANGUAGE_CODE.
         </svg>
         {% trans "Descargar PDF del curso" %}
     </button>
+    {% else %}
+    <!-- Sin acceso a ningún Tema de Lectura: mismo criterio que el tile
+         bloqueado del hub MIDI -- un <button disabled> real (no clickeable,
+         fuera del orden de tabulación por su cuenta, anunciado como
+         deshabilitado por lectores de pantalla, sin necesitar aria-disabled
+         a mano) en vez del botón funcional. curso_exportar_pdf igual
+         devuelve 403 si se lo llama directo -- esto es la señal visual,
+         no el gate real. -->
+    <button type="button" class="btn-gab btn-gab--secondary" style="margin-bottom: 1.75rem;" disabled
+        title="{% trans 'Requiere suscripción' %}">
+        <svg class="grado-gab__candado" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="18" height="18">
+            <path fill-rule="evenodd" d="M10 1a4.5 4.5 0 00-4.5 4.5V9H5a2 2 0 00-2 2v6a2 2 0 002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-.5V5.5A4.5 4.5 0 0010 1zm3 8V5.5a3 3 0 10-6 0V9h6z" clip-rule="evenodd" />
+        </svg>
+        {% trans "Descargar PDF del curso" %} — {% trans "Requiere suscripción" %}
+    </button>
+    {% endif %}
 
     {% for grado in grados %}
         <div class="grado-gab">
