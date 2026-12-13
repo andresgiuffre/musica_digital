@@ -1,6 +1,30 @@
 from django.utils import timezone
 
 
+def suscripcion_vigente(usuario):
+    """
+    La Suscripcion vigente del usuario (fecha_fin_periodo_actual >= ahora, NUNCA
+    estado=='activa' -- mismo criterio que el resto de este módulo), o None si no tiene
+    ninguna. Extraída de adentro de tiene_acceso() para que cualquier lugar que necesite
+    mostrar "tu plan actual" (ej. una página de precios, o perfil.html más adelante)
+    tenga una función propia a la que llamar, en vez de reimplementar esta consulta ad
+    hoc -- tiene_acceso() es la única función que decide ACCESO, pero esta consulta en sí
+    (¿cuál es la suscripción vigente, si hay alguna?) no es exclusiva de esa decisión.
+
+    Si un usuario llegara a tener más de una fila vigente a la vez (no debería pasar en
+    el uso normal, pero no hay una constraint de base que lo impida), devuelve la de
+    fecha_fin_periodo_actual más lejana -- la que de hecho sigue cubriendo por más tiempo.
+    """
+    from .models import Suscripcion
+    return (
+        Suscripcion.objects
+        .filter(usuario=usuario, fecha_fin_periodo_actual__gte=timezone.now())
+        .select_related('plan')
+        .order_by('-fecha_fin_periodo_actual')
+        .first()
+    )
+
+
 def tiene_acceso(usuario, feature=None, curso=None):
     """
     Única función de resolución de acceso del sitio para todo lo relacionado a
@@ -55,18 +79,11 @@ def tiene_acceso(usuario, feature=None, curso=None):
         if CompraIndividual.objects.filter(usuario=usuario, curso_codigo=curso.codigo).exists():
             return True
 
-    from .models import Suscripcion
-    suscripcion_vigente = (
-        Suscripcion.objects
-        .filter(usuario=usuario, fecha_fin_periodo_actual__gte=timezone.now())
-        .select_related('plan')
-        .order_by('-fecha_fin_periodo_actual')
-        .first()
-    )
-    if suscripcion_vigente is not None:
-        if curso is not None and suscripcion_vigente.plan.incluye_todos_los_cursos:
+    suscripcion = suscripcion_vigente(usuario)
+    if suscripcion is not None:
+        if curso is not None and suscripcion.plan.incluye_todos_los_cursos:
             return True
-        if feature is not None and suscripcion_vigente.plan.features.filter(pk=feature.pk).exists():
+        if feature is not None and suscripcion.plan.features.filter(pk=feature.pk).exists():
             return True
 
     return False
