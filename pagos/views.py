@@ -33,22 +33,22 @@ def checkout_iniciar_plan(request, plan_codigo):
     vigente (cualquier plan, no solo este), no se inicia un checkout nuevo -- sin este
     chequeo, volver a clickear "Elegir <plan>" (el mismo que ya tiene, u otro) creaba una
     segunda Preapproval/Subscription del lado del proveedor sin ningún control (hallazgo
-    real, ver CLAUDE.md). Redirige a 'dashboard' -- todavía no existe una página de
-    planes a la que mandarlo con más contexto ("tu plan actual es X"); eso se resuelve en
-    pagos/views.py:planes() cuando esa vista exista.
+    real, ver CLAUDE.md). Redirige a 'planes', que ahora sí existe y muestra "Tu plan
+    actual: X, vence el DD/MM" en vez de un simple rebote -- antes de que esa vista
+    existiera esto apuntaba a 'dashboard'.
 
     Interruptor PAGOS_VENTAS_HABILITADAS (settings, ver config/settings.py): mientras
     esté apagado, esta vista nunca llega ni a resolver el Plan -- "no disponible" siempre,
     sin importar si el plan/mercadopago_plan_id/paypal_plan_id están cargados. Esto es lo
-    que impide que alguien pague por URL directa aunque la página de planes todavía no
-    exista o esté mostrando los botones como "Próximamente".
+    que impide que alguien pague por URL directa aunque la página de planes esté mostrando
+    los botones como "Próximamente".
     """
     if not settings.PAGOS_VENTAS_HABILITADAS:
         return render(request, 'pagos/checkout_no_disponible.html', status=503)
 
     plan = get_object_or_404(Plan, codigo=plan_codigo, activo=True)
     if suscripcion_vigente(request.user) is not None:
-        return redirect('dashboard')
+        return redirect('planes')
 
     region_code, moneda, proveedor = resolver_region(request)
     back_url = _back_url(request)
@@ -106,6 +106,53 @@ def checkout_iniciar_curso(request, curso_codigo):
         return render(request, 'pagos/checkout_no_disponible.html', status=503)
 
     return redirect(url)
+
+
+@login_required
+def planes(request):
+    """
+    Página de precios -- comparación Básico/Pro, precio en la moneda resuelta para este
+    usuario (misma resolver_region() que usa el checkout, con el mismo override manual
+    ?region=AR/?region=OTHER, nunca una detección separada), y el estado real de su
+    suscripción si tiene una. Nunca otorga ni inicia nada acá -- cada link "Elegir" apunta
+    a checkout_iniciar_plan, que es quien de verdad aplica todos los gates (interruptor de
+    ventas, anti-doble-suscripción, configuración de proveedor). El `region` resuelto acá
+    viaja como querystring en cada link de "Elegir" para que la elección manual del
+    usuario en esta página no se vuelva a adivinar sola un paso después, en el checkout.
+
+    Upgrade/downgrade (cambiar de un plan a otro con una suscripción ya vigente) queda
+    FUERA de esta v1 a propósito -- decisión explícita, no un olvido: no hay ningún flujo
+    que cancele la suscripción vieja del lado del proveedor antes de iniciar una nueva sin
+    arriesgar un doble cobro. Un usuario con suscripción vigente ve "Tu plan actual" en esa
+    tarjeta y, en cualquier OTRA tarjeta, "Para cambiar de plan, escribinos" con un mailto
+    a PAGOS_EMAIL_CONTACTO (settings) en vez de un botón -- nunca un link roto si esa
+    variable no está configurada (se omite el mailto, queda solo el texto).
+    """
+    region_code, moneda, proveedor = resolver_region(request)
+    suscripcion = suscripcion_vigente(request.user)
+
+    planes_data = []
+    for plan in Plan.objects.filter(activo=True).order_by('precio_ars'):
+        precio = plan.precio_ars if moneda == 'ARS' else plan.precio_usd
+        plan_id_proveedor = plan.mercadopago_plan_id if proveedor == 'mercadopago' else plan.paypal_plan_id
+        planes_data.append({
+            'plan': plan,
+            'precio': precio,
+            # PAGOS_VENTAS_HABILITADAS manda primero: apagado, TODOS los botones son
+            # "Próximamente" aunque el plan_id del proveedor actual esté cargado (pedido
+            # explícito -- ver el comentario grande en checkout_iniciar_plan).
+            'disponible': settings.PAGOS_VENTAS_HABILITADAS and bool(plan_id_proveedor),
+            'es_actual': suscripcion is not None and suscripcion.plan_id == plan.id,
+            'checkout_url': f"{reverse('checkout_iniciar_plan', args=[plan.codigo])}?region={region_code}",
+        })
+
+    return render(request, 'pagos/planes.html', {
+        'planes_data': planes_data,
+        'moneda': moneda,
+        'region_code': region_code,
+        'suscripcion': suscripcion,
+        'email_contacto': settings.PAGOS_EMAIL_CONTACTO,
+    })
 
 
 @login_required

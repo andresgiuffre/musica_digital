@@ -94,6 +94,7 @@ se muestra en el idioma de sesión real -- base.html ya cae a LANGUAGE_CODE.
         </svg>
         {% trans "Descargar PDF del curso" %} — {% trans "Requiere suscripción" %}
     </button>
+    <p style="margin: -1.25rem 0 1.75rem;"><a href="{% url 'planes' %}" style="font-size: 0.8125rem;">{% trans "Ver planes" %}</a></p>
     {% endif %}
 
     {% for grado in grados %}

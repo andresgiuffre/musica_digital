@@ -291,3 +291,13 @@ EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend' if EMAIL_HOST else
 # entorno, sin tocar código.
 # ==============================================================================
 PAGOS_VENTAS_HABILITADAS = os.environ.get('PAGOS_VENTAS_HABILITADAS', 'False') == 'True'
+
+# Dirección a la que apunta el "Para cambiar de plan, escribinos" de la página de planes
+# (pagos/views.py:planes()) -- cambiar de Básico a Pro (o viceversa) queda fuera de la v1
+# a propósito (no hay ningún flujo que cancele la suscripción vieja del lado del
+# proveedor antes de iniciar una nueva sin arriesgar un doble cobro), así que por ahora
+# se resuelve a mano por email en vez de con un botón. Vacío por defecto -- blank/nullable
+# a propósito, mismo criterio que el resto de las variables opcionales de este archivo:
+# sin configurar, la página simplemente no muestra el mailto (texto plano en su lugar),
+# nunca un link roto a 'mailto:'.
+PAGOS_EMAIL_CONTACTO = os.environ.get('PAGOS_EMAIL_CONTACTO', '')

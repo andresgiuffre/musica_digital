@@ -9,10 +9,16 @@
     <h1>{% trans "Este contenido requiere acceso" %}</h1>
     <p>{% trans "Para ver este tema necesitás haber comprado el curso o tener una suscripción que lo incluya." %}</p>
     {% if curso %}
-    <a class="btn-gab btn-gab--primary" href="{% url 'checkout_iniciar_curso' curso.codigo %}" style="margin-right: 0.75rem;">{% trans "Comprar este curso" %}</a>
-    <a class="btn-gab btn-gab--secondary" href="{% url 'curso_detail' curso.id %}">{% trans "Volver al curso" %}</a>
+    <p>
+        <a class="btn-gab btn-gab--primary" href="{% url 'checkout_iniciar_curso' curso.codigo %}" style="margin-right: 0.75rem;">{% trans "Comprar este curso" %}</a>
+        <a class="btn-gab btn-gab--secondary" href="{% url 'planes' %}">{% trans "Ver planes" %}</a>
+    </p>
+    <p><a href="{% url 'curso_detail' curso.id %}">{% trans "Volver al curso" %}</a></p>
     {% else %}
-    <a class="btn-gab btn-gab--primary" href="{% url 'dashboard' %}">{% trans "Volver al panel" %}</a>
+    <p>
+        <a class="btn-gab btn-gab--primary" href="{% url 'planes' %}" style="margin-right: 0.75rem;">{% trans "Ver planes" %}</a>
+        <a class="btn-gab btn-gab--secondary" href="{% url 'dashboard' %}">{% trans "Volver al panel" %}</a>
+    </p>
     {% endif %}
 </div>
 {% endblock %}

@@ -5,6 +5,7 @@ from . import views, webhooks
 # igual que trainer.urls, porque sí son páginas navegadas por un usuario con idioma
 # elegido.
 urlpatterns = [
+    path('pagos/planes/', views.planes, name='planes'),
     path('pagos/checkout/plan/<slug:plan_codigo>/', views.checkout_iniciar_plan, name='checkout_iniciar_plan'),
     path('pagos/checkout/curso/<slug:curso_codigo>/', views.checkout_iniciar_curso, name='checkout_iniciar_curso'),
     path('pagos/checkout/retorno/', views.checkout_retorno, name='checkout_retorno'),

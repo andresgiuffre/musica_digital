@@ -173,6 +173,10 @@
                 </h3>
                 <p>{% trans "Tocá acordes y mirá en tiempo real en qué tonalidades encajan y hacia dónde te podés mover." %}</p>
                 <span class="midi-gab__tile-badge midi-gab__tile-badge--bloqueado">{% trans "Requiere suscripción" %}</span>
+                <!-- El tile en sí sigue sin href (pedido explícito, "no clickeable") --
+                     este es un link de texto aparte, no el control deshabilitado mismo,
+                     para que el candado no sea un callejón sin salida. -->
+                <a href="{% url 'planes' %}" style="font-size: 0.8125rem;">{% trans "Ver planes" %}</a>
             </div>
             {% endif %}
 

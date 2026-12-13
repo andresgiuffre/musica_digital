@@ -195,7 +195,7 @@ class CheckoutIniciarPlanAntiDobleTests(TestCase):
         )
         self.client.force_login(self.user)
         resp = self.client.get(f'/pagos/checkout/plan/{self.plan.codigo}/')
-        self.assertRedirects(resp, reverse('dashboard'))
+        self.assertRedirects(resp, reverse('planes'))
 
     def test_sin_suscripcion_sigue_de_largo_al_proveedor(self):
         self.client.force_login(self.user)
@@ -278,3 +278,176 @@ class PagosVentasHabilitadasTests(TestCase):
             with patch('pagos.views.resolver_region', return_value=('AR', 'ARS', 'mercadopago')) as mock_resolver:
                 self.client.get(f'/pagos/checkout/curso/{self.curso.codigo}/')
         mock_resolver.assert_called_once()
+
+
+class PlanesPaginaTests(TestCase):
+    """
+    pagos/views.py:planes() -- comparación de planes, moneda resuelta, y estado real del
+    usuario. Cubre exactamente lo pedido: interruptor de ventas apagado/encendido;
+    usuario sin plan, con plan vigente y con plan vencido; ARS y USD; plan con y sin
+    plan_id del proveedor.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from pagos.models import Plan
+        cls.user = User.objects.create_user(username='planes_pagina_test', password='x')
+        cls.plan_basico = Plan.objects.create(
+            codigo='basico-planes-test', nombre='Básico', precio_ars=1000, precio_usd=5,
+            incluye_todos_los_cursos=False,
+            mercadopago_plan_id='mp-basico', paypal_plan_id='pp-basico',
+        )
+        cls.plan_pro = Plan.objects.create(
+            codigo='pro-planes-test', nombre='Pro', precio_ars=2000, precio_usd=10,
+            incluye_todos_los_cursos=True,
+            mercadopago_plan_id='',  # sin configurar del lado de MercadoPago a propósito
+            paypal_plan_id='pp-pro',
+        )
+
+    def setUp(self):
+        self.client.force_login(self.user)
+
+    def _get(self, region=None):
+        url = reverse('planes')
+        if region:
+            url += f'?region={region}'
+        return self.client.get(url)
+
+    # --- Interruptor de ventas ---
+
+    def test_switch_apagado_todos_los_planes_no_disponibles_aunque_tengan_plan_id(self):
+        with override_settings(PAGOS_VENTAS_HABILITADAS=False):
+            resp = self._get(region='AR')
+        datos = {d['plan'].codigo: d for d in resp.context['planes_data']}
+        # plan_basico SÍ tiene mercadopago_plan_id -- igual tiene que dar 'disponible': False.
+        self.assertFalse(datos[self.plan_basico.codigo]['disponible'])
+        self.assertFalse(datos[self.plan_pro.codigo]['disponible'])
+        self.assertNotContains(resp, 'Elegir')
+
+    def test_switch_encendido_plan_con_plan_id_disponible_el_otro_no(self):
+        with override_settings(PAGOS_VENTAS_HABILITADAS=True):
+            resp = self._get(region='AR')
+        datos = {d['plan'].codigo: d for d in resp.context['planes_data']}
+        self.assertTrue(datos[self.plan_basico.codigo]['disponible'])  # tiene mercadopago_plan_id
+        self.assertFalse(datos[self.plan_pro.codigo]['disponible'])  # mercadopago_plan_id vacío
+        self.assertContains(resp, 'Elegir')
+
+    # --- Estado del usuario ---
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_usuario_sin_plan_ve_elegir_o_proximamente_nunca_tu_plan_actual(self):
+        resp = self._get(region='AR')
+        self.assertIsNone(resp.context['suscripcion'])
+        self.assertNotContains(resp, 'Tu plan actual')
+        for d in resp.context['planes_data']:
+            self.assertFalse(d['es_actual'])
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_usuario_con_plan_vigente_ve_tu_plan_actual_y_vence_el(self):
+        from pagos.models import Suscripcion
+        from django.utils import timezone
+        import datetime
+        Suscripcion.objects.create(
+            usuario=self.user, plan=self.plan_pro, proveedor='mercadopago', id_externo='sub_planes_vigente',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=10),
+        )
+        resp = self._get(region='AR')
+        self.assertIsNotNone(resp.context['suscripcion'])
+        self.assertContains(resp, 'Tu plan actual')
+        self.assertContains(resp, 'Vence el')
+        # El OTRO plan (Básico) no debe ofrecer "Elegir" -- muestra el mailto/texto de
+        # cambio de plan en su lugar (upgrade/downgrade fuera de la v1).
+        datos = {d['plan'].codigo: d for d in resp.context['planes_data']}
+        self.assertTrue(datos[self.plan_pro.codigo]['es_actual'])
+        self.assertFalse(datos[self.plan_basico.codigo]['es_actual'])
+        self.assertContains(resp, 'Para cambiar de plan')
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_usuario_con_plan_vencido_se_trata_como_sin_plan(self):
+        from pagos.models import Suscripcion
+        from django.utils import timezone
+        import datetime
+        Suscripcion.objects.create(
+            usuario=self.user, plan=self.plan_pro, proveedor='mercadopago', id_externo='sub_planes_vencida',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now() - datetime.timedelta(days=60),
+            fecha_fin_periodo_actual=timezone.now() - datetime.timedelta(days=1),
+        )
+        resp = self._get(region='AR')
+        self.assertIsNone(resp.context['suscripcion'])
+        self.assertNotContains(resp, 'Tu plan actual')
+        self.assertNotContains(resp, 'Para cambiar de plan')
+
+    # --- Moneda ---
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_region_ar_muestra_precio_en_ars(self):
+        resp = self._get(region='AR')
+        self.assertEqual(resp.context['moneda'], 'ARS')
+        self.assertContains(resp, 'AR$ 1000')
+        self.assertContains(resp, 'AR$ 2000')
+        self.assertNotContains(resp, 'US$ 5')
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_region_other_muestra_precio_en_usd(self):
+        resp = self._get(region='OTHER')
+        self.assertEqual(resp.context['moneda'], 'USD')
+        self.assertContains(resp, 'US$ 5')
+        self.assertContains(resp, 'US$ 10')
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_disponibilidad_depende_del_proveedor_resuelto_no_solo_de_ventas_ok(self):
+        """plan_pro tiene paypal_plan_id pero NO mercadopago_plan_id -- en región AR
+        (mercadopago) no está disponible, en región OTHER (paypal) sí."""
+        resp_ar = self._get(region='AR')
+        datos_ar = {d['plan'].codigo: d for d in resp_ar.context['planes_data']}
+        self.assertFalse(datos_ar[self.plan_pro.codigo]['disponible'])
+
+        resp_other = self._get(region='OTHER')
+        datos_other = {d['plan'].codigo: d for d in resp_other.context['planes_data']}
+        self.assertTrue(datos_other[self.plan_pro.codigo]['disponible'])
+
+    # --- mailto de PAGOS_EMAIL_CONTACTO ---
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True, PAGOS_EMAIL_CONTACTO='contacto@example.com')
+    def test_con_email_contacto_configurado_muestra_mailto(self):
+        from pagos.models import Suscripcion
+        from django.utils import timezone
+        import datetime
+        Suscripcion.objects.create(
+            usuario=self.user, plan=self.plan_pro, proveedor='mercadopago', id_externo='sub_planes_mailto',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=10),
+        )
+        resp = self._get(region='AR')
+        self.assertContains(resp, 'mailto:contacto@example.com')
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True, PAGOS_EMAIL_CONTACTO='')
+    def test_sin_email_contacto_no_rompe_y_no_muestra_mailto(self):
+        from pagos.models import Suscripcion
+        from django.utils import timezone
+        import datetime
+        Suscripcion.objects.create(
+            usuario=self.user, plan=self.plan_pro, proveedor='mercadopago', id_externo='sub_planes_sin_mailto',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=10),
+        )
+        resp = self._get(region='AR')
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotContains(resp, 'mailto:')
+        self.assertContains(resp, 'Para cambiar de plan, escribinos.')
+
+    def test_anonimo_redirige_a_login(self):
+        self.client.logout()
+        resp = self._get()
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/login/', resp.url)
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_sin_ningun_plan_activo_muestra_mensaje_vacio(self):
+        from pagos.models import Plan
+        Plan.objects.all().delete()
+        resp = self._get(region='AR')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(list(resp.context['planes_data']), [])
+        self.assertContains(resp, 'Todavía no hay planes disponibles.')

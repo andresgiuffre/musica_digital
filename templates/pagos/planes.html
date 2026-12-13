@@ -1,0 +1,148 @@
+{% extends 'base.html' %}
+{% load i18n %}
+{% block title %}{% trans "Planes" %}{% endblock %}
+{% block html_attrs %}data-gabinete-page data-tema-gabinete="oscuro"{% endblock %}
+{% block body_class %}gabinete{% endblock %}
+
+{% block extra_css %}
+<style>
+    .planes-gab__moneda { display: flex; justify-content: center; gap: 0.5rem; margin-bottom: 1.75rem; }
+    .planes-gab__moneda-btn {
+        border: 1px solid var(--line-input, #4a4a4a); background: transparent; color: var(--ink-soft);
+        border-radius: 999px; padding: 0.35rem 1rem; font-size: 0.8125rem; text-decoration: none;
+    }
+    .planes-gab__moneda-btn.is-active { border-color: var(--primary); color: var(--primary); background: var(--primary-tint); }
+    .planes-gab__moneda-btn:hover { text-decoration: none; border-color: var(--primary); color: var(--primary); }
+
+    .planes-gab__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1.25rem; max-width: 56rem; margin: 0 auto 2rem; }
+    .plan-gab { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.75rem 1.5rem; display: flex; flex-direction: column; }
+    .plan-gab__nombre { font-size: 1.375rem; margin: 0 0 0.3rem; }
+    .plan-gab__descripcion { color: var(--ink-soft); font-size: 0.875rem; margin: 0 0 1.1rem; min-height: 2.6em; }
+    .plan-gab__precio { font-family: var(--font-display); font-size: 2.25rem; margin: 0 0 0.2rem; }
+    .plan-gab__precio small { font-size: 1rem; color: var(--ink-soft); font-family: var(--font-body); }
+    .plan-gab__lista { list-style: none; margin: 0 0 1.5rem; padding: 0; font-size: 0.875rem; color: var(--ink); flex-grow: 1; }
+    .plan-gab__lista li { padding: 0.3rem 0; display: flex; gap: 0.5rem; align-items: flex-start; }
+    .plan-gab__lista svg { width: 1.1rem; height: 1.1rem; flex-shrink: 0; color: var(--primary); margin-top: 0.1rem; }
+    .plan-gab__accion { margin-top: auto; }
+    .plan-gab__actual { text-align: center; padding: 0.6rem; border-radius: var(--radius); background: var(--primary-tint); color: var(--primary); font-size: 0.8125rem; font-weight: 600; }
+    .plan-gab__actual-vence { display: block; font-weight: 400; color: var(--ink-soft); margin-top: 0.2rem; }
+    .plan-gab__cambiar { text-align: center; font-size: 0.8125rem; color: var(--ink-soft); }
+
+    .planes-gab__nota { max-width: 40rem; margin: 0 auto 2rem; text-align: center; font-size: 0.875rem; color: var(--ink-soft); line-height: 1.6; }
+    .planes-gab__faq { max-width: 40rem; margin: 0 auto 2rem; }
+    .planes-gab__faq details { border-bottom: 1px solid var(--line); padding: 0.75rem 0; }
+    .planes-gab__faq summary { cursor: pointer; font-weight: 600; }
+    .planes-gab__faq p { color: var(--ink-soft); font-size: 0.875rem; margin: 0.5rem 0 0; }
+
+    .planes-gab__legal { text-align: center; font-size: 0.75rem; color: var(--ink-soft); margin-bottom: 0.5rem; }
+    .planes-gab__cruzado { text-align: center; font-size: 0.875rem; }
+    .planes-gab__vacio { text-align: center; padding: 3rem 1rem; color: var(--ink-soft); }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="envoltorio-gab" style="padding-top: 1.75rem; padding-bottom: 2.5rem;">
+    <a href="{% url 'dashboard' %}" class="volver-gab">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+            <path fill-rule="evenodd" d="M9.707 16.707a1 1 0 01-1.414 0l-6-6a1 1 0 010-1.414l6-6a1 1 0 011.414 1.414L5.414 9H17a1 1 0 110 2H5.414l4.293 4.293a1 1 0 010 1.414z" clip-rule="evenodd" />
+        </svg>
+        {% trans "Volver" %}
+    </a>
+
+    <div class="eyebrow-gab" style="text-align: center; margin-bottom: 0.5rem;">{% trans "Planes" %}</div>
+    <h1 style="font-size: clamp(2rem, 4vw, 2.5rem); text-align: center; margin-bottom: 0.5rem;">{% trans "Elegí tu plan" %}</h1>
+    <p style="color: var(--ink-soft); text-align: center; max-width: 40rem; margin: 0 auto 1.5rem;">
+        {% trans "Básico te deja comprar los cursos que te interesan por separado. Pro incluye todos los cursos. Algunos ejercicios y temas son gratis, tengas plan o no." %}
+    </p>
+
+    {% comment %}
+    Toggle de moneda: mismo override manual ?region=AR/?region=OTHER que ya acepta
+    resolver_region() en el checkout (pagos/geo.py) -- nunca una segunda forma de elegir
+    moneda. Recarga simple de la propia página, sin JS: mismo criterio que el resto del
+    sitio (nada de estado de preferencia en el cliente para esto).
+    {% endcomment %}
+    <div class="planes-gab__moneda">
+        <a href="?region=AR" class="planes-gab__moneda-btn {% if moneda == 'ARS' %}is-active{% endif %}">{% trans "Precios en pesos argentinos (ARS)" %}</a>
+        <a href="?region=OTHER" class="planes-gab__moneda-btn {% if moneda == 'USD' %}is-active{% endif %}">{% trans "Prices in US dollars (USD)" %}</a>
+    </div>
+
+    {% if planes_data %}
+    <div class="planes-gab__grid">
+        {% for p in planes_data %}
+        <div class="plan-gab">
+            <h2 class="plan-gab__nombre">{{ p.plan.nombre }}</h2>
+            <p class="plan-gab__descripcion">{{ p.plan.descripcion_corta_mostrada }}</p>
+            <p class="plan-gab__precio">
+                {% if moneda == 'ARS' %}AR$ {{ p.precio }}{% else %}US$ {{ p.precio }}{% endif %}
+                <small>{% trans "/ mes" %}</small>
+            </p>
+            <ul class="plan-gab__lista">
+                <li>
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd" /></svg>
+                    {% if p.plan.incluye_todos_los_cursos %}{% trans "Acceso a todos los cursos" %}{% else %}{% trans "Comprás cada curso por separado" %}{% endif %}
+                </li>
+                {% for feature in p.plan.features.all %}
+                <li>
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd" /></svg>
+                    {{ feature.nombre }}
+                </li>
+                {% endfor %}
+            </ul>
+            <div class="plan-gab__accion">
+                {% if p.es_actual %}
+                <div class="plan-gab__actual">
+                    {% trans "Tu plan actual" %}
+                    <span class="plan-gab__actual-vence">{% blocktrans with fecha=suscripcion.fecha_fin_periodo_actual|date:"d/m/Y" %}Vence el {{ fecha }}{% endblocktrans %}</span>
+                </div>
+                {% elif suscripcion %}
+                <p class="plan-gab__cambiar">
+                    {% if email_contacto %}
+                    {% trans "Para cambiar de plan, escribinos a" %} <a href="mailto:{{ email_contacto }}">{{ email_contacto }}</a>.
+                    {% else %}
+                    {% trans "Para cambiar de plan, escribinos." %}
+                    {% endif %}
+                </p>
+                {% elif p.disponible %}
+                <a class="btn-gab btn-gab--primary" style="width: 100%; justify-content: center;" href="{{ p.checkout_url }}">{% trans "Elegir" %}</a>
+                {% else %}
+                <button type="button" class="btn-gab btn-gab--secondary" style="width: 100%; justify-content: center;" disabled title="{% trans 'Próximamente' %}">{% trans "Próximamente" %}</button>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="planes-gab__vacio">{% trans "Todavía no hay planes disponibles." %}</p>
+    {% endif %}
+
+    <p class="planes-gab__nota">
+        {% trans "Si cancelás, tu acceso sigue activo hasta que termine el período que ya pagaste. Si falla un cobro, el acceso se corta." %}
+    </p>
+
+    <div class="planes-gab__faq">
+        <details>
+            <summary>{% trans "¿Qué pasa si cancelo mi suscripción?" %}</summary>
+            <p>{% trans "Seguís teniendo acceso hasta el final del período que ya pagaste. No se te cobra de nuevo después de cancelar." %}</p>
+        </details>
+        <details>
+            <summary>{% trans "¿Qué pasa si falla un cobro?" %}</summary>
+            <p>{% trans "El acceso se corta. Un pago fallido nunca extiende ni acorta un período ya pagado, solo impide que se renueve." %}</p>
+        </details>
+        <details>
+            <summary>{% trans "¿En qué moneda se cobra?" %}</summary>
+            <p>{% trans "En pesos argentinos si pagás con MercadoPago, o en dólares si pagás con PayPal. Podés elegir cuál ver arriba." %}</p>
+        </details>
+        <details>
+            <summary>{% trans "¿Puedo comprar un solo curso en vez de suscribirme?" %}</summary>
+            <p>{% trans "Sí -- entrá al curso que te interesa y comprálo por separado, sin necesidad de ningún plan." %}</p>
+        </details>
+    </div>
+
+    <p class="planes-gab__legal">
+        {% trans "Términos y condiciones (Próximamente)" %} · {% trans "Política de cancelación (Próximamente)" %}
+    </p>
+    <p class="planes-gab__cruzado">
+        <a href="{% url 'cursos_list' %}">{% trans "¿Preferís comprar un curso suelto? Mirá Cursos" %}</a>
+    </p>
+</div>
+{% endblock %}

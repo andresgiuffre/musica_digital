@@ -32,6 +32,13 @@ class Feature(models.Model):
 class Plan(models.Model):
     codigo = models.SlugField(max_length=50, unique=True)
     nombre = models.CharField(max_length=100)
+    # Copy corta de marketing para la página de planes (pagos/views.py:planes()) -- Plan
+    # no tenía ningún campo para esto antes (solo `nombre`, un label, no una oración).
+    # Mismo patrón bilingüe en la MISMA fila que Curso.descripcion_corta/descripcion_corta_en
+    # (trainer/models.py) -- no un Plan separado por idioma, blank/nullable a propósito:
+    # si descripcion_corta_en queda vacío, descripcion_corta_mostrada cae al español.
+    descripcion_corta = models.CharField(max_length=300, blank=True, help_text="Una oración corta de qué ofrece este plan, para la página de precios (ej. 'Acceso a todos los cursos, sin límite').")
+    descripcion_corta_en = models.CharField(max_length=300, blank=True, help_text="Versión en inglés. Si queda vacío, se muestra la descripción en español también con idioma inglés activo.")
     precio_ars = models.DecimalField(max_digits=10, decimal_places=2)
     precio_usd = models.DecimalField(max_digits=10, decimal_places=2)
     features = models.ManyToManyField(Feature, blank=True, related_name='planes')
@@ -51,6 +58,13 @@ class Plan(models.Model):
 
     def __str__(self):
         return self.nombre
+
+    @property
+    def descripcion_corta_mostrada(self):
+        from django.utils.translation import get_language
+        if get_language() == 'en' and self.descripcion_corta_en:
+            return self.descripcion_corta_en
+        return self.descripcion_corta
 
 
 class Suscripcion(models.Model):
