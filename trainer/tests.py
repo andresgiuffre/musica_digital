@@ -2784,50 +2784,6 @@ class CirculoQuintasTests(TestCase):
         self.assertIsNone(aumentado['posicion'])
         self.assertIsNone(m7b5['posicion'])
 
-    def test_cercania_vecina_relativa_paralela_lejana(self):
-        """Decision (d): vecina (6 notas compartidas), relativa (7, misma
-        escala), paralela (misma tonica, otro modo, marcado propio pese a
-        compartir el mismo numero de notas que 'media'), lejana (pocas)."""
-        por_clave = {(e['posicion'], e['modo']): e for e in cq.TABLA_TONALIDADES}
-        do_mayor = por_clave[(0, 'mayor')]
-        sol_mayor = por_clave[(1, 'mayor')]
-        la_menor = por_clave[(0, 'menor')]
-        do_menor = por_clave[(9, 'menor')]
-        fa_sost_mayor = por_clave[(6, 'mayor')]
-
-        self.assertEqual(cq.cercania(do_mayor, sol_mayor), 'vecina')
-        self.assertEqual(cq.cercania(do_mayor, la_menor), 'relativa')
-        self.assertEqual(cq.cercania(do_mayor, do_menor), 'paralela')
-        self.assertEqual(cq.cercania(do_mayor, fa_sost_mayor), 'lejana')
-        self.assertIsNone(cq.cercania(do_mayor, do_mayor))
-
-    def test_mejor_cercania_distingue_en_origen_de_gradiente_real(self):
-        """
-        Reemplaza a test_candidata_ya_en_el_origen_sale_en_origen_no_relativa
-        (nombre e intención originales, ver git history): 'adonde_puedo_ir'
-        ya no lleva 'cercania' en el contrato de procesar_sesion (CAPA 1 es
-        uniforme ahora -- ver _tonalidad_con_cercania), así que esta
-        cobertura pasa a llamar directo a la función pura (que sigue
-        existiendo, sin llamador real, ver nota de código muerto). Fa mayor,
-        tras Do, ya está en el origen (los candidatos de Do incluyen a Fa
-        mayor) -- tiene que salir 'en_origen', nunca 'relativa' (aunque otra
-        entrada del origen sea efectivamente la relativa de Fa mayor, el
-        usuario no se está moviendo a ningún lado nuevo). El gradiente
-        (vecina/media/lejana) queda solo para candidatas que NO estaban ya
-        en el origen.
-        """
-        origen_entries = cq.membresia_acorde({0, 4, 7})  # tras tocar Do mayor
-        candidatos_fa = cq.membresia_acorde({5, 9, 0})  # tras tocar Fa mayor (pivote)
-
-        por_clave = {(e['posicion'], e['modo']): e for e in cq.TABLA_TONALIDADES}
-        fa_mayor = por_clave[(cq.POSICIONES_MAYOR.index('F'), 'mayor')]
-        self.assertIn(fa_mayor, candidatos_fa)
-        self.assertEqual(cq._mejor_cercania(fa_mayor, origen_entries), 'en_origen')
-
-        # Y una candidata que NO estaba en el origen sigue con gradiente real
-        resultados = [cq._mejor_cercania(c, origen_entries) for c in candidatos_fa]
-        self.assertIn('vecina', resultados)
-
     def test_secuencia_do_fa_sol_re_modula_en_re(self):
         """
         Ejemplo completo pedido en el plan: Do - Fa - Sol - Re. Los primeros
@@ -2869,8 +2825,7 @@ class CirculoQuintasTests(TestCase):
 
     def test_primer_acorde_de_la_sesion_no_tiene_origen_ni_cercania(self):
         """Con un solo acorde todavia no hay 'origen'. 'adonde_puedo_ir' ya
-        no lleva 'cercania' en absoluto (CAPA 1 es uniforme ahora -- ver
-        _tonalidad_con_cercania)."""
+        no lleva 'cercania' en absoluto (CAPA 1 es uniforme ahora)."""
         r = cq.procesar_sesion([[60, 64, 67]])
         self.assertEqual(r['origen'], [])
         self.assertTrue(all('cercania' not in e for e in r['adonde_puedo_ir']))

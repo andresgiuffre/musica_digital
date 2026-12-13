@@ -123,62 +123,6 @@ def membresia_acorde(pitch_classes):
     return [e for e in TABLA_TONALIDADES if pcs in e['acordes_diatonicos']]
 
 
-def _notas_compartidas(entry_a, entry_b):
-    return len(entry_a['escala_natural_pcs'] & entry_b['escala_natural_pcs'])
-
-
-def _misma_tonalidad(entry_a, entry_b):
-    return entry_a['posicion'] == entry_b['posicion'] and entry_a['modo'] == entry_b['modo']
-
-
-def _label_por_compartidas(entry_a, entry_b, compartidas):
-    """Decisión (d): paralela se detecta aparte (misma tónica, otro modo) y
-    pisa la clasificación genérica -- si no, cae en el mismo bucket numérico
-    que 'media' porque comparte igual cantidad de notas."""
-    if entry_a['tonica_pc'] == entry_b['tonica_pc'] and entry_a['modo'] != entry_b['modo']:
-        return 'paralela'
-    if compartidas == 7:
-        return 'relativa'
-    if compartidas == 6:
-        return 'vecina'
-    if compartidas >= 4:
-        return 'media'
-    return 'lejana'
-
-
-def cercania(entry_a, entry_b):
-    """Relación entre dos tonalidades distintas. None si son la misma."""
-    if _misma_tonalidad(entry_a, entry_b):
-        return None
-    return _label_por_compartidas(entry_a, entry_b, _notas_compartidas(entry_a, entry_b))
-
-
-def _mejor_cercania(entry_candidata, entradas_origen):
-    """
-    Si la candidata ya está en el origen (misma posición Y modo que alguna
-    entrada del origen), el usuario no se está moviendo a ningún lado nuevo
-    -- se marca 'en_origen', sin gradiente ni 'relativa' (ajuste post-plan:
-    antes esto podía salir 'relativa' si OTRA entrada del origen resultaba
-    ser su relativa, lo cual es cierto musicalmente pero confunde la lectura
-    de "adónde puedo ir" cuando la candidata ya es, ella misma, el lugar
-    donde se está).
-
-    Si no está en el origen, se mide contra la tonalidad del origen con MÁS
-    notas compartidas -- la más cercana de todas (PUNTO 1 del plan: cuando
-    el origen tiene varias tonalidades). Devuelve None si entradas_origen
-    está vacía (no hay referencia todavía, ver procesar_sesion).
-    """
-    if any(_misma_tonalidad(entry_candidata, origen) for origen in entradas_origen):
-        return 'en_origen'
-
-    mejor = None
-    for origen in entradas_origen:
-        compartidas = _notas_compartidas(entry_candidata, origen)
-        if mejor is None or compartidas > mejor[0]:
-            mejor = (compartidas, _label_por_compartidas(entry_candidata, origen, compartidas))
-    return mejor[1] if mejor else None
-
-
 def _nombre_tonalidad(entry):
     from django.utils.translation import gettext as _trans
     # Import local -- evita import circular (views.py importa este módulo
@@ -198,26 +142,6 @@ def _tonalidad_simple(entry):
         'modo': entry['modo'],
         'posicion': entry['posicion'],
     }
-
-
-def _tonalidad_con_cercania(entry, cercania_label):
-    """Para adonde_puedo_ir -- siempre lleva 'cercania' (puede ser None si
-    todavía no hay origen, ver procesar_sesion).
-
-    DEAD CODE desde la CAPA 2 (relaciones desde una tonalidad de
-    referencia, ver relaciones_desde_tonica/procesar_sesion más abajo): el
-    contrato ya no manda 'cercania' en adonde_puedo_ir -- CAPA 1 se dibuja
-    con brillo/resplandor uniformes, sin gradiente (pedido explícito). Esta
-    función, cercania(), _mejor_cercania(), _label_por_compartidas() y
-    _notas_compartidas()/_misma_tonalidad() ya no tienen ningún llamador
-    real fuera de los tests (confirmado por grep en todo el proyecto) --
-    se dejan sin borrar a propósito, para que el usuario confirme antes de
-    eliminarlas (y sus tests: test_cercania_vecina_relativa_paralela_lejana,
-    partes de test_candidata_ya_en_el_origen_sale_en_origen_no_relativa,
-    test_primer_acorde_de_la_sesion_no_tiene_gradiente_de_cercania), en vez
-    de borrarlas en silencio.
-    """
-    return {**_tonalidad_simple(entry), 'cercania': cercania_label}
 
 
 # ---------------------------------------------------------------------------
@@ -315,9 +239,9 @@ def identificar_acorde(pitches_midi):
 # ---------------------------------------------------------------------------
 # CAPA 2: relaciones desde una tonalidad de referencia (elegida por click, o
 # por defecto a partir del primer acorde de la sesión). A diferencia de
-# membresia_acorde/cercania (CAPA 1, "funciona en"), esto nunca depende de
-# qué se tocó salvo para el valor por defecto -- son relaciones teóricas
-# FIJAS entre tonalidades del círculo, no una medida de intersección.
+# membresia_acorde (CAPA 1, "funciona en"), esto nunca depende de qué se
+# tocó salvo para el valor por defecto -- son relaciones teóricas FIJAS
+# entre tonalidades del círculo, no una medida de intersección.
 # ---------------------------------------------------------------------------
 
 # Offsets (en posiciones del círculo, sentido de quintas) de las 4
@@ -500,8 +424,8 @@ def procesar_sesion(acordes_midi, tonica_referencia_cliente=None):
     cuenta.
 
     'adonde_puedo_ir' ya NO lleva 'cercania' (CAPA 1 se dibuja con brillo/
-    resplandor uniformes, sin gradiente -- ver _tonalidad_con_cercania más
-    arriba para qué queda muerto por esto).
+    resplandor uniformes, sin gradiente -- el viejo cálculo de cercanía/
+    gradiente se borró del todo, ver CLAUDE.md).
     """
     por_clave = {(e['posicion'], e['modo']): e for e in TABLA_TONALIDADES}
     acordes_pcs = [{p % 12 for p in acorde} for acorde in acordes_midi]
