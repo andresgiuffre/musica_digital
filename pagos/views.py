@@ -2,7 +2,7 @@ from django.contrib.auth.decorators import login_required
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
-from .access import tiene_acceso
+from .access import suscripcion_vigente, tiene_acceso
 from .geo import resolver_region
 from .models import Plan
 from .providers import (
@@ -27,8 +27,19 @@ def checkout_iniciar_plan(request, plan_codigo):
     NO crea Suscripcion acá -- eso pasa solo cuando llega el webhook confirmando el pago
     (confiar en el retorno síncrono del navegador para otorgar acceso sería confiar en
     un valor que el usuario podría manipular).
+
+    Mismo criterio que checkout_iniciar_curso: si el usuario YA tiene una suscripción
+    vigente (cualquier plan, no solo este), no se inicia un checkout nuevo -- sin este
+    chequeo, volver a clickear "Elegir <plan>" (el mismo que ya tiene, u otro) creaba una
+    segunda Preapproval/Subscription del lado del proveedor sin ningún control (hallazgo
+    real, ver CLAUDE.md). Redirige a 'dashboard' -- todavía no existe una página de
+    planes a la que mandarlo con más contexto ("tu plan actual es X"); eso se resuelve en
+    pagos/views.py:planes() cuando esa vista exista.
     """
     plan = get_object_or_404(Plan, codigo=plan_codigo, activo=True)
+    if suscripcion_vigente(request.user) is not None:
+        return redirect('dashboard')
+
     region_code, moneda, proveedor = resolver_region(request)
     back_url = _back_url(request)
 

@@ -1,5 +1,6 @@
 from django.contrib.auth.models import User
 from django.test import TestCase
+from django.urls import reverse
 
 from pagos.access import suscripcion_vigente, tema_es_accesible, tiene_acceso
 
@@ -154,3 +155,58 @@ class SuscripcionVigenteTests(TestCase):
         # plan.incluye_todos_los_cursos es False por default -- sin eso, tener
         # la suscripción NO alcanza para un curso individual.
         self.assertFalse(tiene_acceso(self.user, curso=curso))
+
+
+class CheckoutIniciarPlanAntiDobleTests(TestCase):
+    """
+    checkout_iniciar_plan: mismo chequeo "ya tiene acceso, no inicies otro checkout" que
+    checkout_iniciar_curso -- hallazgo real (ver CLAUDE.md): sin esto, un usuario con una
+    suscripción vigente que vuelve a clickear "Elegir <plan>" creaba una segunda
+    Preapproval/Subscription del lado del proveedor. No hay credenciales de MercadoPago/
+    PayPal configuradas en este entorno de test -- eso es justamente lo que permite
+    distinguir los dos casos sin mockear el proveedor: si el chequeo nuevo NO corta el
+    flujo, la vista sigue de largo e intenta llamar al proveedor, lo que acá siempre
+    termina en 'pagos no disponible' (503) por falta de configuración -- un 302 a
+    'dashboard' en cambio confirma que se cortó ANTES de intentar nada con el proveedor.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from pagos.models import Plan
+        cls.user = User.objects.create_user(username='checkout_plan_test', password='x')
+        cls.plan = Plan.objects.create(codigo='plan-checkout-test', nombre='Plan de prueba', precio_ars=100, precio_usd=10)
+
+    def test_con_suscripcion_vigente_no_inicia_otro_checkout(self):
+        from pagos.models import Suscripcion
+        from django.utils import timezone
+        import datetime
+        Suscripcion.objects.create(
+            usuario=self.user, plan=self.plan, proveedor='mercadopago', id_externo='sub_anti_doble',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=10),
+        )
+        self.client.force_login(self.user)
+        resp = self.client.get(f'/pagos/checkout/plan/{self.plan.codigo}/')
+        self.assertRedirects(resp, reverse('dashboard'))
+
+    def test_sin_suscripcion_sigue_de_largo_al_proveedor(self):
+        self.client.force_login(self.user)
+        resp = self.client.get(f'/pagos/checkout/plan/{self.plan.codigo}/')
+        # Sin credenciales configuradas en este entorno, llegar hasta el proveedor
+        # termina en "pagos no disponible" -- confirma que el chequeo nuevo NO
+        # bloqueó a un usuario que de verdad no tiene ninguna suscripción.
+        self.assertEqual(resp.status_code, 503)
+        self.assertTemplateUsed(resp, 'pagos/checkout_no_disponible.html')
+
+    def test_con_suscripcion_vencida_sigue_de_largo_al_proveedor(self):
+        from pagos.models import Suscripcion
+        from django.utils import timezone
+        import datetime
+        Suscripcion.objects.create(
+            usuario=self.user, plan=self.plan, proveedor='mercadopago', id_externo='sub_anti_doble_vencida',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now() - datetime.timedelta(days=60),
+            fecha_fin_periodo_actual=timezone.now() - datetime.timedelta(days=1),
+        )
+        self.client.force_login(self.user)
+        resp = self.client.get(f'/pagos/checkout/plan/{self.plan.codigo}/')
+        self.assertEqual(resp.status_code, 503)
