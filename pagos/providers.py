@@ -1,4 +1,5 @@
 import os
+import re
 import hmac
 import hashlib
 import logging
@@ -44,36 +45,107 @@ def _mercadopago_sdk():
     return mercadopago.SDK(access_token)
 
 
-def _referencia(usuario_id, tipo, codigo):
+# Formato compartido de external_reference (MercadoPago) / custom_id (PayPal). Charset y
+# longitud pensados para el más restrictivo de los dos -- confirmado contra la
+# documentación oficial de cada proveedor, no asumido:
+#   - MercadoPago external_reference: máximo 64 caracteres, SOLO [A-Za-z0-9_-] (la
+#     propia documentación lo dice explícitamente -- "Special characters such as
+#     ([ ], (), '', @) are not allowed"). La versión anterior de este formato
+#     ("user:<id>|<tipo>:<codigo>") ya violaba esto en los dos ejes: usaba ':'/'|'
+#     (prohibidos) y, con un Curso.codigo real cercano a su máximo de esquema
+#     (SlugField max_length=140), superaba los 64 caracteres por sí solo -- un hallazgo
+#     real, preexistente, descubierto al verificar esto, no causado por agregar
+#     región/país acá.
+#   - PayPal custom_id: Orders (compra de curso) permite 255 caracteres, cualquier
+#     carácter; Subscriptions (plan) permite 127, solo ASCII imprimible -- ambos más
+#     permisivos que MercadoPago en los dos ejes, así que cumplir con MercadoPago ya
+#     cumple con PayPal, sin necesidad de dos formatos distintos.
+#
+# La corrección real (no solo "agregar región/país con cuidado"): el campo variable ya
+# NO es el codigo/slug del Curso/Plan (hasta 140 caracteres) sino su ID numérico (como
+# mucho 10 dígitos) -- el caller del lado del webhook lo resuelve a codigo/objeto recién
+# al procesar el evento (ver pagos/webhooks.py), nunca antes. Eso es lo que deja el peor
+# caso real muy por debajo de 64 caracteres incluso con región y país agregados (ver
+# ProvidersReferenciaLongitudTests en pagos/tests.py, que mide esto contra los
+# max_length reales de los modelos, no un valor "razonable" elegido a mano).
+_REGION_O_PAIS = r'[A-Za-z]{2,5}'
+_RE_REFERENCIA_NUEVA = re.compile(
+    rf'^(?P<usuario_id>\d+)_(?P<tipo>curso|plan)_(?P<region>{_REGION_O_PAIS})_(?P<pais>{_REGION_O_PAIS})_(?P<objeto_id>\d+)$'
+)
+# Sentinel para "no determinado/no aplica" en región/país -- 'XX' es un código ISO
+# 3166-1 alpha-2 reservado ("unknown/unspecified country"), nunca un país real, así que
+# no puede confundirse con un pais_detectado genuino al parsear de vuelta.
+_SENTINEL_VACIO = 'XX'
+
+
+def _referencia(usuario_id, tipo, objeto_id, region_cobro=None, pais_detectado=None):
     """
-    Formato compartido de external_reference (MercadoPago) / custom_id (PayPal):
-    "user:<id>|<tipo>:<codigo>" -- ambos proveedores devuelven este campo tal cual en su
-    webhook (MercadoPago dentro del recurso que hay que consultar aparte, PayPal directo
-    en el payload), así que es la forma más simple de que el webhook sepa a qué User
-    LOCAL corresponde un pago sin necesitar una tabla aparte de "checkouts pendientes".
+    objeto_id es el ID NUMÉRICO del Curso/Plan (nunca su codigo/slug) -- ver el
+    comentario grande arriba de _RE_REFERENCIA_NUEVA para el porqué. region_cobro/
+    pais_detectado quedan como 'XX' (nunca vacío/None acá -- ver _SENTINEL_VACIO) cuando
+    no se pasan, para que el formato sea siempre el mismo número de campos.
     """
-    return f"user:{usuario_id}|{tipo}:{codigo}"
+    return '_'.join([
+        str(usuario_id), tipo,
+        region_cobro or _SENTINEL_VACIO,
+        pais_detectado or _SENTINEL_VACIO,
+        str(objeto_id),
+    ])
 
 
 def parsear_referencia(referencia):
-    """Inverso de _referencia() -- devuelve (usuario_id, tipo, codigo) o (None, None, None)
-    si el formato no matchea (referencia vacía/corrupta/de otro origen)."""
+    """
+    Inverso de _referencia(). Devuelve (usuario_id, tipo, identificador, es_id,
+    region_cobro, pais_detectado):
+      - tipo: 'curso' o 'plan'.
+      - identificador + es_id: si es_id es True, identificador es el ID numérico
+        (string de dígitos) a resolver con una consulta -- Curso.objects.get(id=...)
+        para 'curso', Plan.objects.get(id=...) para 'plan' (ver pagos/webhooks.py, que es
+        quien hace esa resolución, nunca esta función). Si es_id es False (formato
+        viejo, antes de que este campo existiera), identificador YA es directamente el
+        codigo/slug -- tal como se usaba siempre, sin nada que resolver.
+      - region_cobro/pais_detectado: '' si no vinieron (formato viejo) o si el sentinel
+        'XX' indicaba "no determinado".
+    Devuelve (None, None, None, False, '', '') si la referencia no matchea NINGÚN
+    formato conocido (vacía, corrupta, de otro origen) -- el caller nunca debe crear
+    nada en ese caso, solo loguear un EventoPago con el detalle (ver webhooks.py).
+    """
+    if not isinstance(referencia, str):
+        return None, None, None, False, '', ''
+
+    m = _RE_REFERENCIA_NUEVA.match(referencia)
+    if m:
+        region = m.group('region')
+        pais = m.group('pais')
+        return (
+            int(m.group('usuario_id')), m.group('tipo'), m.group('objeto_id'), True,
+            '' if region == _SENTINEL_VACIO else region,
+            '' if pais == _SENTINEL_VACIO else pais,
+        )
+
+    # Formato viejo: "user:<id>|<tipo>:<codigo>", sin región/país -- identificador ya es
+    # el codigo, no un id a resolver. Nada real usó nunca este formato (cero
+    # transacciones existentes, ver CLAUDE.md), pero se tolera igual por las dudas.
     try:
         parte_user, parte_resto = referencia.split('|', 1)
         _, usuario_id = parte_user.split(':', 1)
         tipo, codigo = parte_resto.split(':', 1)
-        return int(usuario_id), tipo, codigo
+        if tipo not in ('curso', 'plan') or not usuario_id.isdigit():
+            return None, None, None, False, '', ''
+        return int(usuario_id), tipo, codigo, False, '', ''
     except (ValueError, AttributeError):
-        return None, None, None
+        return None, None, None, False, '', ''
 
 
-def crear_checkout_mercadopago_curso(usuario_id, curso_codigo, titulo, precio_ars, back_url):
+def crear_checkout_mercadopago_curso(usuario_id, curso_id, titulo, precio_ars, back_url, region_cobro=None, pais_detectado=None):
     """
     Crea una Preference (checkout de pago único) para la compra de un curso. Devuelve la
     URL a la que redirigir al usuario (init_point). external_reference lleva
-    usuario_id+curso_codigo (ver _referencia) -- así el webhook, al recibir la
+    usuario_id+curso_id (el ID numérico de la fila de Curso, NUNCA su codigo/slug -- ver
+    el comentario grande sobre _RE_REFERENCIA_NUEVA) -- así el webhook, al recibir la
     confirmación de pago, sabe a qué usuario/curso corresponde sin necesitar una tabla
-    aparte de checkouts pendientes.
+    aparte de checkouts pendientes, y además arrastra región/país para la auditoría (ver
+    Suscripcion.pais_detectado/region_cobro).
     """
     sdk = _mercadopago_sdk()
     resultado = sdk.preference().create({
@@ -83,25 +155,26 @@ def crear_checkout_mercadopago_curso(usuario_id, curso_codigo, titulo, precio_ar
             "currency_id": "ARS",
             "unit_price": float(precio_ars),
         }],
-        "external_reference": _referencia(usuario_id, 'curso', curso_codigo),
+        "external_reference": _referencia(usuario_id, 'curso', curso_id, region_cobro, pais_detectado),
         "back_urls": {"success": back_url, "pending": back_url, "failure": back_url},
         "auto_return": "approved",
     })
     return resultado["response"]["init_point"]
 
 
-def crear_checkout_mercadopago_plan(usuario_id, plan_codigo, plan_id_preaprobacion, payer_email, back_url):
+def crear_checkout_mercadopago_plan(usuario_id, plan_id, plan_id_preaprobacion, payer_email, back_url, region_cobro=None, pais_detectado=None):
     """
     Crea una Preapproval (suscripción recurrente) a partir de un plan ya configurado del
     lado de MercadoPago (plan_id_preaprobacion -- se crea una vez en el dashboard/API de
-    MercadoPago por cada Plan de este sitio, no en cada checkout). Devuelve init_point.
-    external_reference lleva usuario_id+plan_codigo, mismo motivo que en el checkout de
-    curso.
+    MercadoPago por cada Plan de este sitio, no en cada checkout; NO confundir con
+    plan_id, que es el ID numérico de la fila local de Plan). Devuelve init_point.
+    external_reference lleva usuario_id+plan_id (local) + región/país, mismo motivo que
+    en el checkout de curso.
     """
     sdk = _mercadopago_sdk()
     resultado = sdk.preapproval().create({
         "preapproval_plan_id": plan_id_preaprobacion,
-        "external_reference": _referencia(usuario_id, 'plan', plan_codigo),
+        "external_reference": _referencia(usuario_id, 'plan', plan_id, region_cobro, pais_detectado),
         "payer_email": payer_email,
         "back_url": back_url,
     })
@@ -188,14 +261,15 @@ def _paypal_access_token():
     return resp.json()['access_token']
 
 
-def crear_checkout_paypal_curso(usuario_id, curso_codigo, titulo, precio_usd, back_url):
+def crear_checkout_paypal_curso(usuario_id, curso_id, titulo, precio_usd, back_url, region_cobro=None, pais_detectado=None):
     """
     Crea una Order (pago único, intent=CAPTURE) vía la Orders API v2 de PayPal. Devuelve
     la URL de aprobación (link rel="approve") a la que redirigir al usuario.
-    custom_id lleva usuario_id+curso_codigo (ver _referencia en la sección MercadoPago
-    de este archivo) -- el webhook lo lee directo del payload al confirmar el pago (a
-    diferencia de MercadoPago, PayPal sí manda el recurso completo en el webhook, no
-    hace falta una consulta aparte).
+    custom_id lleva usuario_id+curso_id (el ID numérico de la fila de Curso -- ver
+    _referencia en la sección MercadoPago de este archivo, mismo formato en los dos
+    proveedores aunque PayPal seria más permisivo) -- el webhook lo lee directo del
+    payload al confirmar el pago (a diferencia de MercadoPago, PayPal sí manda el
+    recurso completo en el webhook, no hace falta una consulta aparte).
     """
     token = _paypal_access_token()
     resp = requests.post(
@@ -204,7 +278,7 @@ def crear_checkout_paypal_curso(usuario_id, curso_codigo, titulo, precio_usd, ba
         json={
             "intent": "CAPTURE",
             "purchase_units": [{
-                "custom_id": _referencia(usuario_id, 'curso', curso_codigo),
+                "custom_id": _referencia(usuario_id, 'curso', curso_id, region_cobro, pais_detectado),
                 "description": titulo,
                 "amount": {"currency_code": "USD", "value": f"{precio_usd:.2f}"},
             }],
@@ -220,12 +294,13 @@ def crear_checkout_paypal_curso(usuario_id, curso_codigo, titulo, precio_usd, ba
     raise PagosNoConfiguradoError("PayPal no devolvió un link de aprobación para la Order creada.")
 
 
-def crear_checkout_paypal_plan(usuario_id, plan_codigo, paypal_plan_id, back_url):
+def crear_checkout_paypal_plan(usuario_id, plan_id, paypal_plan_id, back_url, region_cobro=None, pais_detectado=None):
     """
     Crea una Subscription vía la Subscriptions API v1 de PayPal, a partir de un plan ya
     configurado del lado de PayPal (paypal_plan_id -- se crea una vez por cada Plan de
-    este sitio, no en cada checkout). Devuelve la URL de aprobación.
-    custom_id lleva usuario_id+plan_codigo, mismo motivo que en el checkout de curso.
+    este sitio, no en cada checkout; NO confundir con plan_id, el ID numérico de la fila
+    local de Plan). Devuelve la URL de aprobación. custom_id lleva usuario_id+plan_id
+    (local) + región/país, mismo motivo que en el checkout de curso.
     """
     token = _paypal_access_token()
     resp = requests.post(
@@ -233,7 +308,7 @@ def crear_checkout_paypal_plan(usuario_id, plan_codigo, paypal_plan_id, back_url
         headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
         json={
             "plan_id": paypal_plan_id,
-            "custom_id": _referencia(usuario_id, 'plan', plan_codigo),
+            "custom_id": _referencia(usuario_id, 'plan', plan_id, region_cobro, pais_detectado),
             "application_context": {"return_url": back_url, "cancel_url": back_url},
         },
         timeout=10,

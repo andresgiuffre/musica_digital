@@ -17,16 +17,19 @@ class PlanAdmin(admin.ModelAdmin):
 
 @admin.register(Suscripcion)
 class SuscripcionAdmin(admin.ModelAdmin):
-    list_display = ('usuario', 'plan', 'fecha_fin_periodo_actual', 'proveedor', 'id_externo', 'estado', 'cancelada_en')
-    list_filter = ('proveedor', 'estado', 'plan')
+    # pais_detectado/region_cobro en list_display Y list_filter -- es justamente lo que
+    # permite encontrar un desajuste filtrando/ordenando el changelist (ej. region_cobro
+    # 'AR' con pais_detectado distinto de 'AR') sin tener que abrir cada fila una por una.
+    list_display = ('usuario', 'plan', 'fecha_fin_periodo_actual', 'proveedor', 'id_externo', 'estado', 'cancelada_en', 'pais_detectado', 'region_cobro')
+    list_filter = ('proveedor', 'estado', 'plan', 'pais_detectado', 'region_cobro')
     search_fields = ('usuario__username', 'usuario__email', 'id_externo')
     readonly_fields = ('creado_en', 'actualizado_en')
 
 
 @admin.register(CompraIndividual)
 class CompraIndividualAdmin(admin.ModelAdmin):
-    list_display = ('usuario', 'curso_codigo', 'curso', 'proveedor', 'id_externo', 'fecha')
-    list_filter = ('proveedor',)
+    list_display = ('usuario', 'curso_codigo', 'curso', 'proveedor', 'id_externo', 'fecha', 'pais_detectado', 'region_cobro')
+    list_filter = ('proveedor', 'pais_detectado', 'region_cobro')
     search_fields = ('usuario__username', 'usuario__email', 'curso_codigo', 'id_externo')
 
 

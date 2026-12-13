@@ -6,6 +6,9 @@ from django.urls import reverse
 
 from pagos.access import suscripcion_vigente, tema_es_accesible, tiene_acceso
 from pagos.geo import _obtener_ip_cliente, resolver_region
+from pagos.models import CompraIndividual, Suscripcion
+from pagos.providers import _referencia, parsear_referencia
+from pagos.webhooks import _aplicar_evento_mercadopago, _aplicar_evento_paypal, _resolver_curso_codigo
 
 
 class AccesoSuperusuarioTests(TestCase):
@@ -270,13 +273,13 @@ class PagosVentasHabilitadasTests(TestCase):
 
     def test_plan_switch_encendido_si_llega_a_resolver_proveedor(self):
         with override_settings(PAGOS_VENTAS_HABILITADAS=True):
-            with patch('pagos.views.resolver_region', return_value=('AR', 'ARS', 'mercadopago')) as mock_resolver:
+            with patch('pagos.views.resolver_region', return_value=('AR', 'ARS', 'mercadopago', 'AR')) as mock_resolver:
                 self.client.get(f'/pagos/checkout/plan/{self.plan.codigo}/')
         mock_resolver.assert_called_once()
 
     def test_curso_switch_encendido_si_llega_a_resolver_proveedor(self):
         with override_settings(PAGOS_VENTAS_HABILITADAS=True):
-            with patch('pagos.views.resolver_region', return_value=('AR', 'ARS', 'mercadopago')) as mock_resolver:
+            with patch('pagos.views.resolver_region', return_value=('AR', 'ARS', 'mercadopago', 'AR')) as mock_resolver:
                 self.client.get(f'/pagos/checkout/curso/{self.curso.codigo}/')
         mock_resolver.assert_called_once()
 
@@ -540,23 +543,26 @@ class ResolverRegionOverrideTests(TestCase):
     @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
     def test_usuario_comun_con_setting_apagada_el_override_se_ignora(self):
         request = self._request(self.usuario_comun, 'AR')
-        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal'))
+        # pais_detectado (4to valor) queda en None -- sin GEOIP_DB_PATH configurado en
+        # este entorno de test, _pais_desde_ip() siempre devuelve None, independiente
+        # del override.
+        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal', None))
 
     @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=True)
     def test_usuario_comun_con_setting_prendida_el_override_funciona(self):
         request = self._request(self.usuario_comun, 'AR')
-        self.assertEqual(resolver_region(request), ('AR', 'ARS', 'mercadopago'))
+        self.assertEqual(resolver_region(request), ('AR', 'ARS', 'mercadopago', None))
 
     @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
     def test_superusuario_el_override_funciona_aunque_la_setting_este_apagada(self):
         request = self._request(self.superusuario, 'AR')
-        self.assertEqual(resolver_region(request), ('AR', 'ARS', 'mercadopago'))
+        self.assertEqual(resolver_region(request), ('AR', 'ARS', 'mercadopago', None))
 
     @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
     def test_usuario_anonimo_con_setting_apagada_el_override_se_ignora(self):
         request = RequestFactory().get('/pagos/planes/?region=AR')
         request.user = AnonymousUser()
-        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal'))
+        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal', None))
 
     @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
     def test_region_falsificada_por_header_x_forwarded_for_no_cambia_el_resultado_de_un_usuario_comun(self):
@@ -567,7 +573,7 @@ class ResolverRegionOverrideTests(TestCase):
             '/pagos/planes/?region=AR', HTTP_X_FORWARDED_FOR='1.2.3.4, 200.1.2.3',
         )
         request.user = self.usuario_comun
-        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal'))
+        self.assertEqual(resolver_region(request), ('OTHER', 'USD', 'paypal', None))
 
 
 class ResolverRegionPaisTests(TestCase):
@@ -588,14 +594,201 @@ class ResolverRegionPaisTests(TestCase):
     @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
     def test_pais_ar_resuelve_a_mercadopago(self):
         with patch('pagos.geo._pais_desde_ip', return_value='AR'):
-            self.assertEqual(resolver_region(self._request()), ('AR', 'ARS', 'mercadopago'))
+            self.assertEqual(resolver_region(self._request()), ('AR', 'ARS', 'mercadopago', 'AR'))
 
     @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
     def test_otro_pais_resuelve_a_paypal(self):
         with patch('pagos.geo._pais_desde_ip', return_value='FR'):
-            self.assertEqual(resolver_region(self._request()), ('OTHER', 'USD', 'paypal'))
+            self.assertEqual(resolver_region(self._request()), ('OTHER', 'USD', 'paypal', 'FR'))
 
     @override_settings(PAGOS_REGION_OVERRIDE_PERMITIDO=False)
     def test_pais_no_determinable_resuelve_a_paypal(self):
         with patch('pagos.geo._pais_desde_ip', return_value=None):
-            self.assertEqual(resolver_region(self._request()), ('OTHER', 'USD', 'paypal'))
+            self.assertEqual(resolver_region(self._request()), ('OTHER', 'USD', 'paypal', None))
+
+
+class ProvidersReferenciaTests(TestCase):
+    """
+    pagos/providers.py:_referencia()/parsear_referencia() -- formato nuevo (con región/
+    país, identificador SIEMPRE un ID numérico, nunca un codigo/slug -- ver el comentario
+    grande sobre _RE_REFERENCIA_NUEVA) y tolerancia del formato viejo.
+    """
+
+    def test_round_trip_con_region_y_pais(self):
+        referencia = _referencia(1, 'curso', 5, region_cobro='AR', pais_detectado='AR')
+        self.assertEqual(parsear_referencia(referencia), (1, 'curso', '5', True, 'AR', 'AR'))
+
+    def test_round_trip_sin_region_ni_pais(self):
+        referencia = _referencia(1, 'plan', 2)
+        self.assertEqual(parsear_referencia(referencia), (1, 'plan', '2', True, '', ''))
+
+    def test_round_trip_region_other_pais_no_determinado(self):
+        referencia = _referencia(42, 'plan', 7, region_cobro='OTHER', pais_detectado=None)
+        self.assertEqual(parsear_referencia(referencia), (42, 'plan', '7', True, 'OTHER', ''))
+
+    def test_formato_viejo_sigue_tolerado(self):
+        """Nada real usó nunca este formato (cero transacciones existentes), pero se
+        sigue tolerando -- identificador ya es el codigo, no un id, y es_id es False."""
+        referencia = 'user:9|curso:teoria-musical-basica'
+        self.assertEqual(parsear_referencia(referencia), (9, 'curso', 'teoria-musical-basica', False, '', ''))
+
+    def test_formato_viejo_tipo_plan(self):
+        referencia = 'user:3|plan:pro'
+        self.assertEqual(parsear_referencia(referencia), (3, 'plan', 'pro', False, '', ''))
+
+    def test_referencia_malformada_se_rechaza_sin_crear_nada(self):
+        for referencia_mala in ('', 'basura', None, 'user:abc|curso:x', 'user:1|otracosa:x', 123):
+            usuario_id, tipo, identificador, es_id, region, pais = parsear_referencia(referencia_mala)
+            self.assertIsNone(usuario_id, referencia_mala)
+            self.assertIsNone(tipo, referencia_mala)
+            self.assertIsNone(identificador, referencia_mala)
+            self.assertFalse(es_id, referencia_mala)
+            self.assertEqual(region, '', referencia_mala)
+            self.assertEqual(pais, '', referencia_mala)
+
+    def test_sentinel_xx_nunca_se_confunde_con_un_pais_real(self):
+        """'XX' es el sentinel de 'no determinado' -- un pais_detectado real jamás puede
+        ser 'XX' (reservado en ISO 3166-1, nunca asignado a un país), así que no hay
+        ambigüedad al decodificar de vuelta a ''."""
+        referencia = _referencia(1, 'curso', 5, region_cobro='AR', pais_detectado=None)
+        _, _, _, _, _, pais = parsear_referencia(referencia)
+        self.assertEqual(pais, '')
+
+
+class ProvidersReferenciaLongitudTests(TestCase):
+    """
+    Límites reales de cada proveedor (investigados en su documentación oficial, no
+    asumidos) -- el test tiene que PASAR usando el PEOR CASO que el esquema permite, no
+    un valor "razonable" elegido a mano:
+      - MercadoPago external_reference: máximo 64 caracteres, solo [A-Za-z0-9_-]
+        (confirmado leyendo la documentación real de Preferences -- "This field must be
+        a maximum of 64 characters and may only contain numbers, letters, hyphens (-),
+        and underscores (_)").
+      - PayPal custom_id: Orders (curso) 255 caracteres/cualquier char; Subscriptions
+        (plan) 127 caracteres/ASCII imprimible -- ambos más permisivos que MercadoPago en
+        los dos ejes.
+    El peor caso real de ESTE proyecto: usuario_id/objeto_id son BigAutoField (ver
+    config/settings.py:DEFAULT_AUTO_FIELD) -- máximo 9223372036854775807, 19 dígitos.
+    tipo más largo: 'curso' (5). region más larga: 'OTHER' (5). pais: siempre 2
+    caracteres (ISO 3166-1 alpha-2, o el sentinel 'XX', también 2).
+    """
+
+    MAX_DIGITOS_BIGAUTOFIELD = len(str(2**63 - 1))  # 19
+
+    def test_peor_caso_cabe_en_el_limite_de_mercadopago(self):
+        usuario_id = int('9' * self.MAX_DIGITOS_BIGAUTOFIELD)
+        objeto_id = int('9' * self.MAX_DIGITOS_BIGAUTOFIELD)
+        referencia = _referencia(usuario_id, 'curso', objeto_id, region_cobro='OTHER', pais_detectado='AR')
+        self.assertLessEqual(
+            len(referencia), 64,
+            f"la referencia en el peor caso real mide {len(referencia)} caracteres -- "
+            "supera el límite de 64 de MercadoPago external_reference.",
+        )
+        # Charset: solo [A-Za-z0-9_-] -- MercadoPago rechaza cualquier otro carácter
+        # (':'/'|' incluidos, que el formato viejo SÍ usaba).
+        self.assertRegex(referencia, r'^[A-Za-z0-9_-]+$')
+
+    def test_peor_caso_cabe_en_el_limite_de_paypal_subscriptions(self):
+        usuario_id = int('9' * self.MAX_DIGITOS_BIGAUTOFIELD)
+        objeto_id = int('9' * self.MAX_DIGITOS_BIGAUTOFIELD)
+        referencia = _referencia(usuario_id, 'plan', objeto_id, region_cobro='OTHER', pais_detectado='AR')
+        self.assertLessEqual(len(referencia), 127)
+
+    def test_peor_caso_cabe_en_el_limite_de_paypal_orders(self):
+        usuario_id = int('9' * self.MAX_DIGITOS_BIGAUTOFIELD)
+        objeto_id = int('9' * self.MAX_DIGITOS_BIGAUTOFIELD)
+        referencia = _referencia(usuario_id, 'curso', objeto_id, region_cobro='OTHER', pais_detectado='AR')
+        self.assertLessEqual(len(referencia), 255)
+
+
+class WebhookAuditoriaTests(TestCase):
+    """
+    Los webhooks reales (_aplicar_evento_mercadopago/_aplicar_evento_paypal) guardan
+    pais_detectado/region_cobro en la Suscripcion/CompraIndividual que crean -- probado
+    directo contra esas funciones (no contra la vista HTTP completa, que necesitaría
+    mockear verificación de firma además de esto) con un `resource`/respuesta de API
+    armado a mano, igual que haría el proveedor real.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from trainer.models import Curso
+        from pagos.models import Plan
+        cls.usuario = User.objects.create_user(username='webhook_auditoria_test', password='x')
+        cls.plan = Plan.objects.create(codigo='plan-webhook-test', nombre='Plan', precio_ars=100, precio_usd=10)
+        cls.curso_es = Curso.objects.create(nombre='Curso ES', codigo='curso-webhook-test', idioma='es', es_gratuito=False)
+        cls.curso_en = Curso.objects.create(nombre='Curso EN', codigo='curso-webhook-test', idioma='en', es_gratuito=False)
+
+    def test_mercadopago_payment_guarda_pais_y_region_en_compraindividual(self):
+        referencia = _referencia(self.usuario.id, 'curso', self.curso_es.id, region_cobro='AR', pais_detectado='AR')
+        with patch('pagos.webhooks.obtener_pago_mercadopago', return_value={
+            'status': 'approved', 'external_reference': referencia, 'transaction_amount': 100,
+        }):
+            usuario, detalle = _aplicar_evento_mercadopago('payment', 'pago_test_1')
+        self.assertEqual(usuario, self.usuario)
+        compra = CompraIndividual.objects.get(usuario=self.usuario, curso_codigo='curso-webhook-test')
+        self.assertEqual(compra.pais_detectado, 'AR')
+        self.assertEqual(compra.region_cobro, 'AR')
+
+    def test_mercadopago_preapproval_guarda_pais_y_region_en_suscripcion(self):
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id, region_cobro='AR', pais_detectado='AR')
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': referencia, 'auto_recurring': {'transaction_amount': 100},
+        }):
+            usuario, detalle = _aplicar_evento_mercadopago('subscription_preapproval', 'preap_test_1')
+        self.assertEqual(usuario, self.usuario)
+        sub = Suscripcion.objects.get(id_externo='preap_test_1')
+        self.assertEqual(sub.pais_detectado, 'AR')
+        self.assertEqual(sub.region_cobro, 'AR')
+
+    def test_paypal_capture_guarda_pais_y_region_en_compraindividual(self):
+        referencia = _referencia(self.usuario.id, 'curso', self.curso_es.id, region_cobro='OTHER', pais_detectado='FR')
+        resource = {'custom_id': referencia, 'id': 'order_test_1', 'amount': {'value': '10.00'}}
+        usuario, detalle = _aplicar_evento_paypal('PAYMENT.CAPTURE.COMPLETED', resource)
+        self.assertEqual(usuario, self.usuario)
+        compra = CompraIndividual.objects.get(usuario=self.usuario, curso_codigo='curso-webhook-test')
+        self.assertEqual(compra.pais_detectado, 'FR')
+        self.assertEqual(compra.region_cobro, 'OTHER')
+
+    def test_paypal_subscription_activated_guarda_pais_y_region_en_suscripcion(self):
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id, region_cobro='OTHER', pais_detectado='FR')
+        resource = {'custom_id': referencia, 'id': 'sub_test_1'}
+        usuario, detalle = _aplicar_evento_paypal('BILLING.SUBSCRIPTION.ACTIVATED', resource)
+        self.assertEqual(usuario, self.usuario)
+        sub = Suscripcion.objects.get(id_externo='sub_test_1')
+        self.assertEqual(sub.pais_detectado, 'FR')
+        self.assertEqual(sub.region_cobro, 'OTHER')
+
+    def test_curso_id_de_cualquier_fila_de_idioma_resuelve_al_mismo_codigo(self):
+        """Condición 1 del pedido: el id numérico que viaja en la referencia tiene que
+        resolver al mismo Curso.codigo sin ambigüedad, sea cual sea la fila de idioma
+        (es/en, mismo codigo) cuyo id se haya usado al armar la referencia. Prueba
+        _resolver_curso_codigo() directo (no la cadena completa del webhook): comprar el
+        mismo curso_codigo dos veces con el mismo usuario es, correctamente, un no-op por
+        el unique_together('usuario', 'curso_codigo') -- eso probaría otra cosa, no esta
+        resolución en sí."""
+        self.assertNotEqual(self.curso_es.id, self.curso_en.id)  # confirma que son filas DISTINTAS
+        for curso in (self.curso_es, self.curso_en):
+            codigo, error = _resolver_curso_codigo(str(curso.id), es_id=True)
+            self.assertIsNone(error)
+            self.assertEqual(codigo, 'curso-webhook-test')
+
+    def test_referencia_malformada_no_crea_compraindividual_ni_suscripcion(self):
+        with patch('pagos.webhooks.obtener_pago_mercadopago', return_value={
+            'status': 'approved', 'external_reference': 'esto no es una referencia valida', 'transaction_amount': 100,
+        }):
+            usuario, detalle = _aplicar_evento_mercadopago('payment', 'pago_test_malformado')
+        self.assertIsNone(usuario)
+        self.assertFalse(CompraIndividual.objects.filter(id_externo='pago_test_malformado').exists())
+
+    def test_curso_id_inexistente_no_crea_compraindividual(self):
+        """El Curso pudo haberse borrado entre el checkout y la llegada del webhook --
+        nunca debe crashear, y nunca debe crear nada con un codigo inventado."""
+        id_inexistente = 999999
+        referencia = _referencia(self.usuario.id, 'curso', id_inexistente, region_cobro='AR', pais_detectado='AR')
+        with patch('pagos.webhooks.obtener_pago_mercadopago', return_value={
+            'status': 'approved', 'external_reference': referencia, 'transaction_amount': 100,
+        }):
+            usuario, detalle = _aplicar_evento_mercadopago('payment', 'pago_test_curso_inexistente')
+        self.assertFalse(CompraIndividual.objects.filter(id_externo='pago_test_curso_inexistente').exists())
+        self.assertIn('no existe', detalle)

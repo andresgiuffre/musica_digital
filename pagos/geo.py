@@ -92,30 +92,39 @@ def _pais_desde_ip(ip):
 
 def resolver_region(request):
     """
-    Devuelve (region_code, moneda, proveedor) -- decisión SOLO por el país detectado vía
-    IP (geoip); el usuario común no puede elegir moneda/proveedor a mano (cambio de
-    diseño explícito, ver el plan de la sesión que lo introdujo). Mismo valor para
-    checkout_iniciar_plan/checkout_iniciar_curso y para la página de planes -- un único
-    lugar que decide esto, nunca una segunda lectura ad hoc de la IP en otro lado.
+    Devuelve (region_code, moneda, proveedor, pais_detectado) -- decisión SOLO por el
+    país detectado vía IP (geoip); el usuario común no puede elegir moneda/proveedor a
+    mano (cambio de diseño explícito, ver el plan de la sesión que lo introdujo). Mismo
+    valor para checkout_iniciar_plan/checkout_iniciar_curso y para la página de planes
+    -- un único lugar que decide esto, nunca una segunda lectura ad hoc de la IP en otro
+    lado.
+
+    pais_detectado (4to valor, agregado para la auditoría de Suscripcion/
+    CompraIndividual -- ver esos modelos) es SIEMPRE el país real que resolvió la IP
+    (o None si no se pudo determinar), calculado ANTES de mirar el override -- a
+    propósito: un superusuario probando ?region=AR desde fuera de Argentina tiene que
+    quedar registrado con pais_detectado real (ej. 'FR') y region_cobro='AR', para que
+    ese desajuste se vea y se entienda como "fue un override, no un bug" en vez de
+    desaparecer.
 
     Override manual ?region=AR/?region=OTHER: existe SOLO para poder probar el otro lado
     del mundo sin viajar -- ver _override_de_region_permitido() para quién puede usarlo
     (superusuario, o cualquiera si PAGOS_REGION_OVERRIDE_PERMITIDO está prendido). Para
     cualquier otro usuario, ese parámetro se ignora directo, ni siquiera se lee.
     """
+    ip = _obtener_ip_cliente(request)
+    pais_detectado = _pais_desde_ip(ip) if ip else None
+
     override = request.GET.get('region')
     if override and _override_de_region_permitido(request):
         if override == 'AR':
-            return 'AR', 'ARS', 'mercadopago'
+            return 'AR', 'ARS', 'mercadopago', pais_detectado
         if override == 'OTHER':
-            return 'OTHER', 'USD', 'paypal'
+            return 'OTHER', 'USD', 'paypal', pais_detectado
 
-    ip = _obtener_ip_cliente(request)
-    pais = _pais_desde_ip(ip) if ip else None
-
-    if pais in PAISES_ARS:
-        return 'AR', 'ARS', 'mercadopago'
+    if pais_detectado in PAISES_ARS:
+        return 'AR', 'ARS', 'mercadopago', pais_detectado
     # Default genérico (incluye "no se pudo determinar") -- USD/PayPal, no ARS/MercadoPago,
     # porque MercadoPago solo es correcto para Argentina específicamente mientras que
     # USD/PayPal es la opción razonable para "cualquier otro lugar, incluido desconocido".
-    return 'OTHER', 'USD', 'paypal'
+    return 'OTHER', 'USD', 'paypal', pais_detectado

@@ -92,6 +92,16 @@ class Suscripcion(models.Model):
     cancelada_en = models.DateTimeField(null=True, blank=True)
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
+    # Auditoría de región/moneda (ver pagos/geo.py:resolver_region() y el plan de la
+    # sesión que lo introdujo) -- puramente diagnóstico, nunca leído por tiene_acceso() ni
+    # por ninguna decisión de negocio. Permite cruzar después "¿qué país detectó la IP?"
+    # contra "¿con qué región se decidió cobrar?" para encontrar desajustes (normales si
+    # un superusuario usó el override de ?region= para probar, sospechosos si no).
+    # Vacíos ('') si no se pudieron propagar (ej. una Suscripcion creada a partir de una
+    # referencia con el formato viejo, sin estos campos) -- nunca null, mismo criterio que
+    # el resto de los CharField blank=True de este archivo.
+    pais_detectado = models.CharField(max_length=2, blank=True, help_text="Código ISO 3166-1 del país que resolvió la IP del usuario al iniciar el checkout (ver pagos/geo.py:_pais_desde_ip()). Vacío si no se pudo determinar.")
+    region_cobro = models.CharField(max_length=10, blank=True, help_text="'AR' u 'OTHER' -- la región con la que efectivamente se decidió moneda/proveedor en ese checkout (pagos/geo.py:resolver_region()). Puede diferir de pais_detectado si se usó el override manual (?region=, solo disponible para superusuarios o en un entorno de desarrollo).")
 
     class Meta:
         verbose_name = "Suscripción"
@@ -123,6 +133,9 @@ class CompraIndividual(models.Model):
     moneda = models.CharField(max_length=3, choices=MONEDA_CHOICES)
     precio_pagado = models.DecimalField(max_digits=10, decimal_places=2)
     fecha = models.DateTimeField(auto_now_add=True)
+    # Mismos dos campos de auditoría que Suscripcion -- ver el comentario grande ahí.
+    pais_detectado = models.CharField(max_length=2, blank=True, help_text="Código ISO 3166-1 del país que resolvió la IP del usuario al iniciar el checkout. Vacío si no se pudo determinar.")
+    region_cobro = models.CharField(max_length=10, blank=True, help_text="'AR' u 'OTHER' -- la región con la que efectivamente se decidió moneda/proveedor en ese checkout. Puede diferir de pais_detectado si se usó el override manual.")
 
     class Meta:
         verbose_name = "Compra Individual"

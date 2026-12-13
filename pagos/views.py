@@ -50,7 +50,7 @@ def checkout_iniciar_plan(request, plan_codigo):
     if suscripcion_vigente(request.user) is not None:
         return redirect('planes')
 
-    region_code, moneda, proveedor = resolver_region(request)
+    region_code, moneda, proveedor, pais_detectado = resolver_region(request)
     back_url = _back_url(request)
 
     try:
@@ -58,12 +58,16 @@ def checkout_iniciar_plan(request, plan_codigo):
             if not plan.mercadopago_plan_id:
                 raise PagosNoConfiguradoError(f"Plan {plan.codigo!r} no tiene mercadopago_plan_id configurado.")
             url = crear_checkout_mercadopago_plan(
-                request.user.id, plan.codigo, plan.mercadopago_plan_id, request.user.email, back_url,
+                request.user.id, plan.id, plan.mercadopago_plan_id, request.user.email, back_url,
+                region_cobro=region_code, pais_detectado=pais_detectado,
             )
         else:
             if not plan.paypal_plan_id:
                 raise PagosNoConfiguradoError(f"Plan {plan.codigo!r} no tiene paypal_plan_id configurado.")
-            url = crear_checkout_paypal_plan(request.user.id, plan.codigo, plan.paypal_plan_id, back_url)
+            url = crear_checkout_paypal_plan(
+                request.user.id, plan.id, plan.paypal_plan_id, back_url,
+                region_cobro=region_code, pais_detectado=pais_detectado,
+            )
     except PagosNoConfiguradoError:
         return render(request, 'pagos/checkout_no_disponible.html', status=503)
 
@@ -90,17 +94,19 @@ def checkout_iniciar_curso(request, curso_codigo):
     if tiene_acceso(request.user, curso=curso):
         return redirect('curso_detail', curso.id)
 
-    region_code, moneda, proveedor = resolver_region(request)
+    region_code, moneda, proveedor, pais_detectado = resolver_region(request)
     back_url = _back_url(request)
 
     try:
         if proveedor == 'mercadopago':
             url = crear_checkout_mercadopago_curso(
-                request.user.id, curso.codigo, curso.nombre, curso.precio_ars, back_url,
+                request.user.id, curso.id, curso.nombre, curso.precio_ars, back_url,
+                region_cobro=region_code, pais_detectado=pais_detectado,
             )
         else:
             url = crear_checkout_paypal_curso(
-                request.user.id, curso.codigo, curso.nombre, curso.precio_usd, back_url,
+                request.user.id, curso.id, curso.nombre, curso.precio_usd, back_url,
+                region_cobro=region_code, pais_detectado=pais_detectado,
             )
     except PagosNoConfiguradoError:
         return render(request, 'pagos/checkout_no_disponible.html', status=503)
@@ -133,7 +139,7 @@ def planes(request):
     """
     from django.utils.translation import gettext as _trad
 
-    region_code, moneda, proveedor = resolver_region(request)
+    region_code, moneda, proveedor, pais_detectado = resolver_region(request)
     suscripcion = suscripcion_vigente(request.user)
 
     # Leyenda de medio de pago por región -- ajustada a lo que se pudo confirmar

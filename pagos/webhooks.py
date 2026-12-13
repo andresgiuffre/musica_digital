@@ -68,6 +68,43 @@ def _ya_procesado(proveedor, tipo_evento, id_evento_externo):
 
 
 # ==============================================================================
+# Resolución de identificador -> objeto real (compartida entre MercadoPago y PayPal)
+# ==============================================================================
+
+def _resolver_curso_codigo(identificador, es_id):
+    """
+    A partir de lo que parsear_referencia() devolvió para tipo='curso': si es_id, es el
+    ID numérico de UNA fila puntual de Curso (la que se estaba viendo al iniciar el
+    checkout, ver pagos/views.py:checkout_iniciar_curso) -- se resuelve a su codigo acá.
+    Sin ambigüedad real aunque Curso tenga una fila por idioma compartiendo codigo
+    (trainer/models.py): cualquier fila que comparta ese codigo devuelve el MISMO codigo
+    al leerla, la elección de CUÁL fila usar ya quedó fija en el momento del checkout
+    (la que `codigo=curso_codigo` resolvió con el idioma activo de esa request), no acá.
+    Si no es_id (formato viejo), identificador YA es el codigo -- nada que resolver.
+    Devuelve (codigo, error) -- error es None si se resolvió bien.
+    """
+    if not es_id:
+        return identificador, None
+    from trainer.models import Curso
+    try:
+        return Curso.objects.get(id=int(identificador)).codigo, None
+    except (Curso.DoesNotExist, ValueError, TypeError):
+        return None, f"curso id={identificador!r} no existe"
+
+
+def _resolver_plan(identificador, es_id):
+    """Mismo rol que _resolver_curso_codigo() pero para 'plan' -- Plan.codigo es unique,
+    así que acá no hay ni siquiera la ambigüedad de idioma de Curso. Devuelve
+    (Plan, error)."""
+    try:
+        if es_id:
+            return Plan.objects.get(id=int(identificador)), None
+        return Plan.objects.get(codigo=identificador), None
+    except (Plan.DoesNotExist, ValueError, TypeError):
+        return None, f"plan {identificador!r} no existe"
+
+
+# ==============================================================================
 # MercadoPago
 # ==============================================================================
 
@@ -88,7 +125,7 @@ def _aplicar_evento_mercadopago(tipo_evento, id_evento_externo):
         pago = obtener_pago_mercadopago(id_evento_externo)
         status = pago.get('status')
         referencia = pago.get('external_reference', '')
-        usuario_id, tipo, codigo = parsear_referencia(referencia)
+        usuario_id, tipo, identificador, es_id, region_cobro, pais_detectado = parsear_referencia(referencia)
         if usuario_id is None:
             return None, f"payment {id_evento_externo}: referencia no reconocida ({referencia!r})"
         try:
@@ -97,11 +134,15 @@ def _aplicar_evento_mercadopago(tipo_evento, id_evento_externo):
             return None, f"payment {id_evento_externo}: usuario {usuario_id} no existe"
 
         if tipo == 'curso' and status == 'approved':
+            codigo, error = _resolver_curso_codigo(identificador, es_id)
+            if error:
+                return usuario, f"payment {id_evento_externo}: {error}"
             CompraIndividual.objects.get_or_create(
                 usuario=usuario, curso_codigo=codigo,
                 defaults={
                     'proveedor': 'mercadopago', 'id_externo': id_evento_externo,
                     'moneda': 'ARS', 'precio_pagado': pago.get('transaction_amount', 0),
+                    'pais_detectado': pais_detectado, 'region_cobro': region_cobro,
                 },
             )
             return usuario, f"CompraIndividual creada/existente: {codigo}"
@@ -111,17 +152,16 @@ def _aplicar_evento_mercadopago(tipo_evento, id_evento_externo):
         preap = obtener_preapproval_mercadopago(id_evento_externo)
         status = preap.get('status')  # authorized/paused/cancelled
         referencia = preap.get('external_reference', '')
-        usuario_id, tipo, codigo = parsear_referencia(referencia)
+        usuario_id, tipo, identificador, es_id, region_cobro, pais_detectado = parsear_referencia(referencia)
         if usuario_id is None or tipo != 'plan':
             return None, f"preapproval {id_evento_externo}: referencia no reconocida ({referencia!r})"
         try:
             usuario = User.objects.get(pk=usuario_id)
         except User.DoesNotExist:
             return None, f"preapproval {id_evento_externo}: usuario {usuario_id} no existe"
-        try:
-            plan = Plan.objects.get(codigo=codigo)
-        except Plan.DoesNotExist:
-            return usuario, f"preapproval {id_evento_externo}: plan {codigo!r} no existe"
+        plan, error = _resolver_plan(identificador, es_id)
+        if error:
+            return usuario, f"preapproval {id_evento_externo}: {error}"
 
         if status == 'authorized':
             ahora = timezone.now()
@@ -133,20 +173,21 @@ def _aplicar_evento_mercadopago(tipo_evento, id_evento_externo):
                     'precio_pagado': preap.get('auto_recurring', {}).get('transaction_amount') or plan.precio_ars,
                     'fecha_inicio': ahora,
                     'fecha_fin_periodo_actual': ahora + timedelta(days=DIAS_PERIODO_SUSCRIPCION),
+                    'pais_detectado': pais_detectado, 'region_cobro': region_cobro,
                 },
             )
-            return usuario, f"Suscripcion activada/renovada: {codigo}"
+            return usuario, f"Suscripcion activada/renovada: {plan.codigo}"
         if status == 'cancelled':
             # NO se toca fecha_fin_periodo_actual -- el acceso sigue vigente hasta que
             # esa fecha pase sola, cancelar no corta al instante (regla de negocio central
             # de este feature).
             Suscripcion.objects.filter(id_externo=id_evento_externo).update(estado='cancelada', cancelada_en=timezone.now())
-            return usuario, f"Suscripcion cancelada: {codigo}"
+            return usuario, f"Suscripcion cancelada: {plan.codigo}"
         if status == 'paused':
             # Tampoco se toca fecha_fin_periodo_actual -- un pago fallido no recorta un
             # período ya pagado, solo impide que se extienda en la próxima renovación.
             Suscripcion.objects.filter(id_externo=id_evento_externo).update(estado='pago_fallido')
-            return usuario, f"Suscripcion pausada (pago fallido): {codigo}"
+            return usuario, f"Suscripcion pausada (pago fallido): {plan.codigo}"
         return usuario, f"preapproval {id_evento_externo}: status={status}, sin acción definida"
 
     return None, f"tipo_evento no manejado: {tipo_evento}"
@@ -220,7 +261,7 @@ def _aplicar_evento_paypal(event_type, resource):
     salvedad que en _aplicar_evento_mercadopago().
     """
     referencia = resource.get('custom_id', '')
-    usuario_id, tipo, codigo = parsear_referencia(referencia)
+    usuario_id, tipo, identificador, es_id, region_cobro, pais_detectado = parsear_referencia(referencia)
     if usuario_id is None:
         return None, f"{event_type}: referencia no reconocida ({referencia!r})"
     try:
@@ -229,21 +270,24 @@ def _aplicar_evento_paypal(event_type, resource):
         return None, f"{event_type}: usuario {usuario_id} no existe"
 
     if event_type == 'PAYMENT.CAPTURE.COMPLETED' and tipo == 'curso':
+        codigo, error = _resolver_curso_codigo(identificador, es_id)
+        if error:
+            return usuario, f"{event_type}: {error}"
         monto = resource.get('amount', {}).get('value', 0)
         CompraIndividual.objects.get_or_create(
             usuario=usuario, curso_codigo=codigo,
             defaults={
                 'proveedor': 'paypal', 'id_externo': resource.get('id', ''),
                 'moneda': 'USD', 'precio_pagado': monto,
+                'pais_detectado': pais_detectado, 'region_cobro': region_cobro,
             },
         )
         return usuario, f"CompraIndividual creada/existente: {codigo}"
 
     if tipo == 'plan':
-        try:
-            plan = Plan.objects.get(codigo=codigo)
-        except Plan.DoesNotExist:
-            return usuario, f"{event_type}: plan {codigo!r} no existe"
+        plan, error = _resolver_plan(identificador, es_id)
+        if error:
+            return usuario, f"{event_type}: {error}"
 
         id_externo_suscripcion = resource.get('id', '')
         if event_type == 'BILLING.SUBSCRIPTION.ACTIVATED':
@@ -255,15 +299,16 @@ def _aplicar_evento_paypal(event_type, resource):
                     'estado': 'activa', 'moneda': 'USD', 'precio_pagado': plan.precio_usd,
                     'fecha_inicio': ahora,
                     'fecha_fin_periodo_actual': ahora + timedelta(days=DIAS_PERIODO_SUSCRIPCION),
+                    'pais_detectado': pais_detectado, 'region_cobro': region_cobro,
                 },
             )
-            return usuario, f"Suscripcion activada: {codigo}"
+            return usuario, f"Suscripcion activada: {plan.codigo}"
         if event_type == 'BILLING.SUBSCRIPTION.CANCELLED':
             Suscripcion.objects.filter(id_externo=id_externo_suscripcion).update(estado='cancelada', cancelada_en=timezone.now())
-            return usuario, f"Suscripcion cancelada: {codigo}"
+            return usuario, f"Suscripcion cancelada: {plan.codigo}"
         if event_type == 'BILLING.SUBSCRIPTION.PAYMENT.FAILED':
             Suscripcion.objects.filter(id_externo=id_externo_suscripcion).update(estado='pago_fallido')
-            return usuario, f"Suscripcion con pago fallido: {codigo}"
+            return usuario, f"Suscripcion con pago fallido: {plan.codigo}"
 
     return usuario, f"tipo_evento no manejado: {event_type}"
 
