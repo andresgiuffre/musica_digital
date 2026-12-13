@@ -247,6 +247,18 @@
     // de mostrar el nombre ya confirmado (p. ej. "Sol mayor"), aunque el
     // círculo sí lo siga mostrando correctamente.
     let ultimoNombreConfirmado = null;
+    // Clases de altura (array, no solo la clave-string) del último acorde
+    // registrado -- hace falta la lista real para el chequeo de subconjunto
+    // de más abajo, 'ultimaClaveRegistrada' (string) solo sirve para
+    // igualdad exacta.
+    let ultimasClasesRegistradas = null;
+    // true si hubo al menos una nota NUEVA (note-on) desde el último
+    // registro -- bloque 3: soltar dedos de a uno deja, por un instante, un
+    // subconjunto de las clases de altura ya registradas; eso NO es un
+    // acorde nuevo salvo que el usuario haya tocado algo nuevo mientras
+    // tanto (ver evaluarRegistro). Arranca en true porque todavía no hay
+    // ningún registro previo contra el cual comparar.
+    let huboNotaNuevaDesdeUltimoRegistro = true;
 
     let settleTimer = null;
     // Numeración de pedidos (punto 3 del pedido): se descarta cualquier
@@ -327,6 +339,13 @@
         return { pcs: pcs, clave: pcs.join(',') };
     }
 
+    // true si TODAS las clases de 'pcs' están en 'referencia' Y 'pcs' tiene
+    // MENOS elementos que 'referencia' (subconjunto estricto, no igualdad --
+    // la igualdad ya la maneja la rama de "mismo acorde" en evaluarRegistro).
+    function esSubconjuntoEstricto(pcs, referencia) {
+        return pcs.length < referencia.length && pcs.every(pc => referencia.includes(pc));
+    }
+
     function programarEvaluacion() {
         if (settleTimer) clearTimeout(settleTimer);
         settleTimer = setTimeout(evaluarRegistro, SETTLE_MS);
@@ -368,7 +387,20 @@
             return;
         }
 
+        // Soltar dedos de a uno sin tocar nada nuevo deja, por un instante,
+        // un SUBCONJUNTO estricto de las clases ya registradas -- eso no es
+        // un acorde nuevo (regla acordada), así que no se manda al backend.
+        // Si el usuario tocó algo nuevo mientras tanto (note-on real), esta
+        // rama no aplica y sigue valiendo la regla normal de más abajo, aun
+        // si el resultado también resulta ser, por azar, un subconjunto.
+        if (ultimasClasesRegistradas && !huboNotaNuevaDesdeUltimoRegistro && esSubconjuntoEstricto(pcs, ultimasClasesRegistradas)) {
+            if (ultimoNombreConfirmado) nombreEl.textContent = ultimoNombreConfirmado;
+            return;
+        }
+
         ultimaClaveRegistrada = clave;
+        ultimasClasesRegistradas = pcs;
+        huboNotaNuevaDesdeUltimoRegistro = false;
         historialAcordes.push(pitchesActuales);
         enviarAlBackend();
     }
@@ -464,6 +496,8 @@
     function reiniciar() {
         historialAcordes = [];
         ultimaClaveRegistrada = null;
+        ultimasClasesRegistradas = null;
+        huboNotaNuevaDesdeUltimoRegistro = true;
         ultimoNombreConfirmado = null;
         tonicaReferenciaCliente = null;
         activeNotes.clear();
@@ -508,6 +542,7 @@
         if (Tone.context.state !== 'running') Tone.start();
         if (samplerLoaded) pianoSampler.triggerAttack(getNoteName(pitch), Tone.context.currentTime, velocity / 127);
         activeNotes.add(pitch);
+        huboNotaNuevaDesdeUltimoRegistro = true;
         actualizarNombreInstantaneo();
         programarEvaluacion();
     }
