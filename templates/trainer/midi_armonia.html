@@ -50,7 +50,6 @@
     }
 
     .armonia-gab__origen-linea { font-size: 0.8125rem; color: var(--ink-soft); text-align: center; margin: 0 0 1rem; }
-    .armonia-gab__referencia-linea { font-size: 0.8125rem; color: #f0b438; text-align: center; margin: 0 0 1rem; }
 
     #circulo-quintas-svg-wrap { min-height: 320px; }
 </style>
@@ -137,7 +136,6 @@
 
             <div id="armonia-banner-modulacion" class="armonia-gab__banner-modulacion hidden"></div>
             <p id="armonia-origen-linea" class="armonia-gab__origen-linea hidden"></p>
-            <p id="armonia-referencia-linea" class="armonia-gab__referencia-linea hidden"></p>
             <p id="armonia-estado-texto" class="armonia-gab__estado-texto"></p>
         </div>
 
@@ -216,7 +214,6 @@
     const estadoTextoEl = document.getElementById('armonia-estado-texto');
     const bannerModulacionEl = document.getElementById('armonia-banner-modulacion');
     const origenLineaEl = document.getElementById('armonia-origen-linea');
-    const referenciaLineaEl = document.getElementById('armonia-referencia-linea');
     const circuloWrap = document.getElementById('circulo-quintas-svg-wrap');
 
     const activeNotes = new Set();
@@ -239,6 +236,17 @@
     // acorde" para la lógica de intersección/modulación del círculo, que
     // ya trabaja en clases de altura (ver circulo_quintas.py).
     let ultimaClaveRegistrada = null;
+    // Nombre confirmado por Python (backend) para 'ultimaClaveRegistrada'
+    // -- único nombre que se muestra una vez que llegó (punto 3 del
+    // segundo pulido: "un solo nombre de acorde... que nunca se vean dos
+    // a la vez"). Cuando el usuario repite exactamente el mismo acorde
+    // (misma clave de clases de altura) sin que haya un paso nuevo que
+    // mandar al backend (ver evaluarRegistro), no hay una respuesta nueva
+    // que traiga el nombre de Python -- sin este cache, el nombre quedaría
+    // pegado en el adelanto instantáneo de Tonal.js (p. ej. "GM") en vez
+    // de mostrar el nombre ya confirmado (p. ej. "Sol mayor"), aunque el
+    // círculo sí lo siga mostrando correctamente.
+    let ultimoNombreConfirmado = null;
 
     let settleTimer = null;
     // Numeración de pedidos (punto 3 del pedido): se descarta cualquier
@@ -271,7 +279,6 @@
         // actualiza la estructura existente in-place en vez de destruirla.
         bannerModulacionEl.classList.add('hidden');
         origenLineaEl.classList.add('hidden');
-        referenciaLineaEl.classList.add('hidden');
     }
 
     // Callback que circulo_quintas.js reenvía al click/Enter/Espacio sobre
@@ -339,13 +346,30 @@
             mostrarEstadoNeutro(i18n.txtNecesitaTresOCuatroNotas);
             return;
         }
+
+        // El acorde sostenido ya tiene forma válida (3 o 4 clases de
+        // altura) -- el aviso de "sumá o soltá notas" nunca debe seguir
+        // visible a partir de acá, sea un acorde nuevo o uno repetido
+        // (bug real: la rama de "ya está registrado" de abajo hacía un
+        // `return` temprano sin limpiarlo, así que un aviso mostrado
+        // durante el ataque -- p. ej. mientras todavía se sumaban notas --
+        // quedaba pegado aunque el acorde ya estuviera completo y
+        // confirmado).
+        limpiarEstadoTexto();
+
         if (clave === ultimaClaveRegistrada) {
-            return; // mismo acorde que ya está registrado -- no hay paso nuevo
+            // Mismo acorde que ya está registrado -- no hay paso nuevo que
+            // mandar al backend, así que tampoco llega una respuesta nueva
+            // con el nombre de Python. Sin esto, el nombre mostrado se
+            // queda pegado en el adelanto instantáneo de Tonal.js (ver
+            // actualizarNombreInstantaneo) en vez de mostrar el nombre ya
+            // confirmado (punto 3 del segundo pulido).
+            if (ultimoNombreConfirmado) nombreEl.textContent = ultimoNombreConfirmado;
+            return;
         }
 
         ultimaClaveRegistrada = clave;
         historialAcordes.push(pitchesActuales);
-        limpiarEstadoTexto();
         enviarAlBackend();
     }
 
@@ -374,9 +398,12 @@
     }
 
     function procesarRespuesta(datos) {
-        if (datos.acorde_actual) {
-            nombreEl.textContent = datos.acorde_actual.nombre;
-        }
+        // Nombre de Python (bass-aware, localizado) -- único nombre que
+        // queda mostrado una vez que la respuesta llegó (punto 3 del
+        // segundo pulido). Se cachea para que un acorde repetido (ver
+        // evaluarRegistro) pueda restaurarlo sin esperar otra respuesta.
+        ultimoNombreConfirmado = datos.acorde_actual ? datos.acorde_actual.nombre : null;
+        if (ultimoNombreConfirmado) nombreEl.textContent = ultimoNombreConfirmado;
 
         if (datos.adonde_puedo_ir.length === 0 && datos.donde_estoy.length === 0) {
             mostrarEstadoNeutro(i18n.txtClusterSinTonalidad);
@@ -398,17 +425,11 @@
             origenLineaEl.classList.add('hidden');
         }
 
-        if (datos.tonica_referencia) {
-            // Sin la palabra "(automática)" salvo que corresponda (punto 1
-            // y 3 del pulido) -- y sin ningún sufijo cuando fue elegida por
-            // click, la ausencia de sufijo ya comunica eso.
-            const sufijo = datos.tonica_referencia.por_defecto ? ' ' + i18n.txtReferenciaAutomatica : '';
-            referenciaLineaEl.textContent = i18n.txtReferenciaPrefijo + ' ' + datos.tonica_referencia.tonalidad + sufijo;
-            referenciaLineaEl.classList.remove('hidden');
-        } else {
-            referenciaLineaEl.classList.add('hidden');
-        }
-
+        // La tonalidad de referencia ("Referencia: X (automática)") ya NO
+        // se muestra en el panel lateral -- vivía duplicada acá y, mucho
+        // más chica, dentro del propio círculo (punto 4 del segundo
+        // pulido). Ahora es un único componente reutilizable que arma
+        // CirculoQuintas.render() -- ver circulo_quintas.js, chipReferencia.
         CirculoQuintas.render(circuloWrap, datos, opcionesCirculo);
     }
 
@@ -443,6 +464,7 @@
     function reiniciar() {
         historialAcordes = [];
         ultimaClaveRegistrada = null;
+        ultimoNombreConfirmado = null;
         tonicaReferenciaCliente = null;
         activeNotes.clear();
         if (settleTimer) clearTimeout(settleTimer);

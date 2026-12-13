@@ -72,8 +72,28 @@ window.CirculoQuintas = (function () {
 
     // Elevación del sector tocado: desplazamiento radial + escala --
     // geometría pura a partir del ángulo del sector, nunca lógica musical.
-    const ELEVACION_DIST_PX = 9;
+    // 13px (dentro del rango 12-14 pedido tras probar 9px en pantalla y
+    // verse poco) + un halo CLARO del propio tono del sector (ver
+    // actualizarElevacion/COLOR_HALO más abajo) en vez de una sombra
+    // oscura -- esa sombra era invisible sobre el fondo casi negro del
+    // sitio (bug real confirmado mirando la pantalla, no solo leyendo el
+    // CSS).
+    const ELEVACION_DIST_PX = 13;
     const ELEVACION_ESCALA = 1.06;
+    // Factor que atenúa el resplandor de los sectores iluminados que NO
+    // son el elevado, mientras haya uno elevado -- así la elevación queda
+    // como la señal dominante en pantalla en vez de competir con el resto
+    // de los resplandores de CAPA 1.
+    const FACTOR_GLOW_NO_ELEVADO = 0.35;
+    // Margen real de coordenadas alrededor del dibujo (más allá del propio
+    // viewBox "natural" de 0..2*CENTRO) -- el desplazamiento+escala+halo de
+    // la elevación puede pintar varios px más allá de R_MAYOR_EXT, y un
+    // sector cerca del borde del SVG se recortaría sin este margen (pedido
+    // explícito: "verificar que el sector elevado no quede recortado").
+    // `overflow: visible` en el <svg> (ver asegurarEstilosBase) ya ayuda,
+    // pero el margen real en el viewBox es la garantía que no depende de
+    // cómo cada navegador calcule la región de un filtro CSS sobre SVG.
+    const MARGEN_SVG = 40;
 
     // Tono fijo por posición (0-11) -- NO por modo: mayor y menor de la
     // misma posición comparten tono.
@@ -351,7 +371,11 @@ window.CirculoQuintas = (function () {
         const onElegirReferencia = opts.onElegirReferencia;
 
         const svg = crearSvg('svg');
-        svg.setAttribute('viewBox', '0 0 ' + (CENTRO * 2) + ' ' + (CENTRO * 2));
+        // viewBox con MARGEN_SVG de margen real en cada lado (no 0 0
+        // 2*CENTRO 2*CENTRO) -- la elevación desplaza+escala+agrega un halo
+        // que puede pintar más allá de R_MAYOR_EXT, y un sector cerca del
+        // borde (arriba/costados) se recortaría sin este margen.
+        svg.setAttribute('viewBox', (-MARGEN_SVG) + ' ' + (-MARGEN_SVG) + ' ' + (CENTRO * 2 + MARGEN_SVG * 2) + ' ' + (CENTRO * 2 + MARGEN_SVG * 2));
         svg.setAttribute('class', 'circulo-quintas__svg');
         svg.setAttribute('role', 'img');
 
@@ -406,48 +430,59 @@ window.CirculoQuintas = (function () {
         const canto = crearSvg('path');
         canto.setAttribute('class', 'circulo-quintas__canto');
         canto.style.fill = 'none';
-        canto.style.stroke = 'rgba(255, 255, 255, 0.55)';
-        canto.style.strokeWidth = '2.5';
+        // Más brillante que la versión original (0.55 de opacidad) --
+        // sobre fondo oscuro el canto es parte de la señal principal de
+        // "esto está elevado", no un detalle sutil.
+        canto.style.stroke = 'rgba(255, 255, 255, 0.85)';
+        canto.style.strokeWidth = '3';
         canto.style.strokeLinecap = 'round';
         gElevacion.appendChild(canto);
         svg.appendChild(gElevacion);
 
-        // Centro del círculo: SOLO el nombre del acorde tocado y la
-        // tonalidad de referencia -- la lista de tonalidades donde
-        // funciona (donde_estoy) y el origen de la modulación ya NO se
-        // repiten acá (bug real: se superponían con los sectores y con la
-        // línea "Referencia", y de cualquier forma ya se ven iluminados en
-        // los sectores / en la línea lateral de la página, ver
+        // Centro del círculo: SOLO el nombre del acorde tocado -- la lista
+        // de tonalidades donde funciona (donde_estoy) y el origen de la
+        // modulación no se repiten acá (bug real: se superponían con los
+        // sectores, y de cualquier forma ya se ven iluminados en los
+        // sectores / en la línea lateral de la página, ver
         // midi_armonia.html). El tamaño de fuente se ajusta por longitud
         // de texto (ajustarFuenteCentro) para que un nombre largo nunca se
-        // salga del círculo interior.
+        // salga del círculo interior. La tonalidad de referencia YA NO
+        // vive acá (ver chipReferencia más abajo): dentro del SVG quedaba
+        // demasiado chica para ser legible y, a la vez, duplicada con la
+        // línea del panel lateral de la página -- ahora es un único
+        // componente reutilizable, en HTML normal (no SVG), debajo del
+        // círculo.
         const gCentro = crearSvg('g');
         gCentro.setAttribute('class', 'circulo-quintas__centro');
         const textoAcorde = crearSvg('text');
-        textoAcorde.setAttribute('x', CENTRO); textoAcorde.setAttribute('y', CENTRO - 10);
+        textoAcorde.setAttribute('x', CENTRO); textoAcorde.setAttribute('y', CENTRO);
         textoAcorde.setAttribute('text-anchor', 'middle'); textoAcorde.setAttribute('dominant-baseline', 'middle');
         textoAcorde.style.fontFamily = 'var(--font-display)';
         textoAcorde.style.fontWeight = '600';
         textoAcorde.style.fill = 'var(--ink)';
         textoAcorde.style.pointerEvents = 'none';
-        const textoReferencia = crearSvg('text');
-        textoReferencia.setAttribute('x', CENTRO); textoReferencia.setAttribute('y', CENTRO + 20);
-        textoReferencia.setAttribute('text-anchor', 'middle'); textoReferencia.setAttribute('dominant-baseline', 'middle');
-        textoReferencia.style.fontFamily = 'var(--font-body)';
-        textoReferencia.style.fill = COLOR_RELACION;
-        textoReferencia.style.opacity = '0';
-        textoReferencia.style.pointerEvents = 'none';
         gCentro.appendChild(textoAcorde);
-        gCentro.appendChild(textoReferencia);
         svg.appendChild(gCentro);
 
         contenedor.appendChild(svg);
+
+        // Componente reutilizable único para la tonalidad de referencia --
+        // HTML normal (no SVG), para poder ser legible sin pelear por
+        // espacio dentro del círculo. Un solo lugar en toda la página
+        // (ver midi_armonia.html, de donde se sacó la línea duplicada del
+        // panel lateral).
+        const chipReferencia = document.createElement('div');
+        chipReferencia.className = 'circulo-quintas__chip-referencia';
+        chipReferencia.hidden = true;
+        contenedor.appendChild(chipReferencia);
+
         const leyenda = construirLeyenda();
         contenedor.appendChild(leyenda.el);
 
         const estado = {
             svg: svg, sectores: sectores,
-            centro: { acorde: textoAcorde, referencia: textoReferencia },
+            centro: { acorde: textoAcorde },
+            chipReferencia: chipReferencia,
             elevacion: {
                 grupo: gElevacion, canto: canto,
                 usoGlow: usoGlow, usoFondo: usoFondo, usoContorno: usoContorno, usoRelacion: usoRelacion,
@@ -467,7 +502,7 @@ window.CirculoQuintas = (function () {
         return estado;
     }
 
-    function actualizarSlice(elementos, h, estado) {
+    function actualizarSlice(elementos, h, estado, factorGlow) {
         const estilo = ESTILOS[estado];
 
         elementos.fondo.style.fill = hsl(h, estilo.fillS, estilo.fillL);
@@ -477,8 +512,11 @@ window.CirculoQuintas = (function () {
         // El color del resplandor se deriva del BORDE del mismo estado --
         // la maqueta fija ancho+opacidad del resplandor pero no un color
         // propio, así que se reusa el del borde en vez de inventar un
-        // tercer valor.
-        elementos.glow.style.stroke = hsla(h, estilo.borderS, estilo.borderL, estilo.glowOp);
+        // tercer valor. factorGlow (<1 mientras OTRO sector está elevado,
+        // 1 en cualquier otro caso) atenúa la opacidad del resplandor para
+        // que la elevación quede como la señal dominante -- ver
+        // FACTOR_GLOW_NO_ELEVADO.
+        elementos.glow.style.stroke = hsla(h, estilo.borderS, estilo.borderL, estilo.glowOp * factorGlow);
         elementos.glow.style.strokeWidth = estilo.glowW + 'px';
 
         elementos.texto.style.fill = TEXTO_OSCURO[estado] ? hsl(h, 60, 8) : hsl(h, 25, 72);
@@ -555,6 +593,12 @@ window.CirculoQuintas = (function () {
 
         elev.grupo.style.setProperty('--dx', dx.toFixed(2) + 'px');
         elev.grupo.style.setProperty('--dy', dy.toFixed(2) + 'px');
+        // Halo CLARO del propio tono del sector (ver el comentario de
+        // ELEVACION_DIST_PX) -- reemplaza la sombra oscura original, que
+        // sobre un fondo casi negro no se veía. Se expresa como variable
+        // CSS para que el filter en asegurarEstilosBase lo pueda usar sin
+        // reconstruirse por sector.
+        elev.grupo.style.setProperty('--halo-color', hsla(hueDePosicion(objetivo.posicion), 85, 72, 0.85));
         elev.grupo.style.transform = 'translate(var(--dx), var(--dy)) scale(' + ELEVACION_ESCALA + ')';
         elev.grupo.style.transformOrigin = pMid.x.toFixed(2) + 'px ' + pMid.y.toFixed(2) + 'px';
         elev.canto.setAttribute('d', pathCanto(rExt, angulo, ANCHO_SECTOR_DEG));
@@ -621,7 +665,8 @@ window.CirculoQuintas = (function () {
 
             const estadoSlice = estadoDeSlice(clave, mapaActual, mapaAdonde);
             const h = hueDePosicion(entry.posicion);
-            actualizarSlice(elementos, h, estadoSlice);
+            const factorGlow = (claveElevada && clave !== claveElevada) ? FACTOR_GLOW_NO_ELEVADO : 1;
+            actualizarSlice(elementos, h, estadoSlice, factorGlow);
             actualizarAnilloRelacion(elementos, mapaRelaciones.get(clave), descripciones);
 
             elementos.contornoOrigen.style.opacity = mapaOrigen.has(clave) ? '1' : '0';
@@ -645,23 +690,21 @@ window.CirculoQuintas = (function () {
         const t = opts.textos || {};
         const nombreAcorde = datosSeguro.acorde_actual ? datosSeguro.acorde_actual.nombre : '—';
         estado.centro.acorde.textContent = nombreAcorde;
-        estado.centro.acorde.style.fontSize = ajustarFuenteCentro(nombreAcorde, 24, 13, R_MENOR_INT * 2 - 20) + 'px';
+        estado.centro.acorde.style.fontSize = ajustarFuenteCentro(nombreAcorde, 26, 14, R_MENOR_INT * 2 - 20) + 'px';
 
+        // Único lugar en toda la página donde se muestra la tonalidad de
+        // referencia (ver midi_armonia.html -- la línea del panel lateral
+        // se sacó, quedaba duplicada). Sin la palabra "(automática)" salvo
+        // que corresponda, y sin ningún sufijo cuando fue elegida por
+        // click -- la ausencia de sufijo ya comunica eso.
         if (datosSeguro.tonica_referencia) {
-            // Sin la palabra "(automática)" salvo que corresponda -- y SIN
-            // ningún sufijo cuando fue elegida por click (el sufijo era,
-            // antes, la única señal de que el usuario sí había elegido; la
-            // ausencia de sufijo ahora cumple ese mismo rol sin agregar
-            // otra palabra al renglón).
             const prefijo = t.referenciaPrefijo || 'Referencia:';
             const sufijoAutomatica = datosSeguro.tonica_referencia.por_defecto ?
                 ' ' + (t.referenciaAutomatica || '(automática)') : '';
-            const textoReferencia = prefijo + ' ' + datosSeguro.tonica_referencia.tonalidad + sufijoAutomatica;
-            estado.centro.referencia.textContent = textoReferencia;
-            estado.centro.referencia.style.fontSize = ajustarFuenteCentro(textoReferencia, 12, 8, R_MENOR_INT * 2 - 16) + 'px';
-            estado.centro.referencia.style.opacity = '1';
+            estado.chipReferencia.textContent = prefijo + ' ' + datosSeguro.tonica_referencia.tonalidad + sufijoAutomatica;
+            estado.chipReferencia.hidden = false;
         } else {
-            estado.centro.referencia.style.opacity = '0';
+            estado.chipReferencia.hidden = true;
         }
 
         actualizarLeyenda(estado.leyenda, t, estado.mostrarExtendidas);
@@ -842,11 +885,20 @@ window.CirculoQuintas = (function () {
             '.circulo-quintas__centro text { transition: font-size ' + DURACION_TRANSICION_MS + 'ms ease; }' +
             // Capa de elevación: solo la OPACIDAD transiciona (simula
             // "subir/bajar" sin deslizar entre dos sectores distintos, ver
-            // actualizarElevacion). El drop-shadow + brightness dan la
-            // sombra proyectada y el mayor brillo pedidos; el "canto" (el
-            // <path> propio) ya viene con su color claro fijo.
-            '.circulo-quintas__elevado-capa { transition: opacity ' + DURACION_TRANSICION_MS + 'ms ease; filter: drop-shadow(0 8px 10px rgba(0,0,0,0.5)) brightness(1.12); }' +
+            // actualizarElevacion). El halo (dos drop-shadow encadenados,
+            // uno ajustado blanco y uno más ancho del tono del sector via
+            // --halo-color) reemplaza la sombra oscura original -- sobre
+            // el fondo casi negro del sitio una sombra oscura es
+            // invisible; un halo claro SÍ se ve. brightness da el "mayor
+            // brillo" pedido; el "canto" (el <path> propio) ya viene con
+            // su color claro fijo.
+            '.circulo-quintas__elevado-capa { transition: opacity ' + DURACION_TRANSICION_MS + 'ms ease; filter: drop-shadow(0 0 4px rgba(255,255,255,0.9)) drop-shadow(0 0 18px var(--halo-color, #ffffff)) brightness(1.18); }' +
             '@media (prefers-reduced-motion: reduce) { .circulo-quintas__sector, .circulo-quintas__glow, .circulo-quintas__contorno-origen, .circulo-quintas__anillo-relacion, .circulo-quintas__insignia-circulo, .circulo-quintas__insignia-texto, .circulo-quintas__texto, .circulo-quintas__centro text, .circulo-quintas__elevado-capa { transition: none !important; } }' +
+            // Componente único de la tonalidad de referencia (ver punto 4
+            // del segundo pulido) -- HTML normal, legible, debajo del
+            // círculo; reemplaza el texto diminuto que antes vivía dentro
+            // del SVG y la línea duplicada del panel lateral de la página.
+            '.circulo-quintas__chip-referencia { display: table; margin: 0.85rem auto 0; padding: 0.4rem 1rem; border-radius: 999px; border: 1px solid ' + COLOR_RELACION + '; background: color-mix(in srgb, ' + COLOR_RELACION + ' 14%, transparent); color: ' + COLOR_RELACION + '; font-family: var(--font-body); font-size: 0.95rem; font-weight: 600; text-align: center; max-width: 90%; }' +
             '.circulo-quintas__leyenda { display: flex; flex-wrap: wrap; gap: 0.6rem 1.1rem; justify-content: center; align-items: flex-start; margin-top: 1.1rem; font-size: 0.8125rem; color: var(--ink-soft); }' +
             '.circulo-quintas__leyenda-fila { display: flex; align-items: center; gap: 0.4rem; }' +
             '.circulo-quintas__swatch-svg { width: 1.6rem; height: 1.6rem; flex-shrink: 0; }' +
