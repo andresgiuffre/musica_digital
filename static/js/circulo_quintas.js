@@ -122,14 +122,60 @@ window.CirculoQuintas = (function () {
 
     function hsl(h, s, l) { return 'hsl(' + h + ', ' + s + '%, ' + l + '%)'; }
     function hsla(h, s, l, a) { return 'hsla(' + h + ', ' + s + '%, ' + l + '%, ' + a + ')'; }
+    function oklch(l, c, h) { return 'oklch(' + l + ' ' + c + ' ' + h + ')'; }
+    function oklcha(l, c, h, a) { return 'oklch(' + l + ' ' + c + ' ' + h + ' / ' + a + ')'; }
+
+    // Feature detection ÚNICA, calculada una vez al cargar el módulo -- el
+    // propio navegador decide si entiende oklch(); si no, se usan los
+    // mismos valores hsl() que el sitio ya mostraba antes de este cambio
+    // (ESTILOS más abajo), que siguen siendo el fallback real, no un valor
+    // inventado para la ocasión.
+    const SOPORTA_OKLCH = (function () {
+        try {
+            return !!(window.CSS && window.CSS.supports && window.CSS.supports('color', 'oklch(0.6 0.1 200)'));
+        } catch (e) {
+            return false;
+        }
+    })();
 
     // --- CAPA 1: solo 3 estados, uniformes (sin gradiente de cercanía) ---
+    // ESTILOS (hsl, fallback) se deja TAL CUAL estaba -- es el diseño que ya
+    // se veía en el sitio, sigue siendo correcto para un navegador sin
+    // soporte de oklch().
     const ESTILOS = {
         neutral: { fillL: 15, fillS: 35, borderL: 28, borderS: 30, borderW: 1, glowW: 0, glowOp: 0 },
         candidata: { fillL: 48, fillS: 70, borderL: 66, borderS: 78, borderW: 1.5, glowW: 8, glowOp: 0.26 },
         actual: { fillL: 74, fillS: 92, borderL: 92, borderS: 95, borderW: 3, glowW: 16, glowOp: 0.40 },
     };
     const TEXTO_OSCURO = { neutral: false, candidata: true, actual: true };
+
+    // --- CAPA 1, brillo percibido uniforme vía OKLCH ---
+    // Bug real reportado: con hsl() a igual L/S, dos tonos distintos (ej. Fa
+    // turquesa vs. Sol azul-violáceo, ambos "vecina"/candidata) se ven con
+    // brillo PERCIBIDO distinto -- HSL no es perceptualmente uniforme, OKLCH
+    // sí (ese es su objetivo de diseño). Mismo h=(posicion*30+200)%360 que
+    // ya usa hueDePosicion -- "mismo ángulo de tono por posición que hoy" se
+    // cumple literalmente reusando la MISMA fórmula/valor como ángulo OKLCH,
+    // no una fórmula aparte. L fija por estado (ahí vive la uniformidad: con
+    // el mismo L y el mismo C para los 12 tonos, el brillo percibido es
+    // igual por definición, a diferencia de hsl donde "L=48%" no es el
+    // mismo brillo percibido en cada tono). C (chroma) elegido para que
+    // NINGÚN tono de los 12 se salga del gamut sRGB -- verificado con un
+    // script de Node (oklch -> sRGB lineal -> gamma, fórmulas de Ottosson)
+    // contra los 12 ángulos reales, no a ojo; el amarillo/azul fueron los
+    // que de hecho forzaron bajar el chroma del borde de "actual" (ver
+    // bordeC ahí) para no salir de gamut en esos tonos, tal como se preveía.
+    // El contraste contra el texto oscuro/claro que cada estado ya usaba
+    // (TEXTO_OSCURO, sin cambios) se verificó con el mismo script para los
+    // 12 tonos x 3 estados -- peor caso 4.90:1 (candidata), todos ≥ 4.5:1;
+    // candidata subió de L=0.62 a L=0.64 específicamente porque el primer
+    // candidato daba 4.52:1 en un tono (naranja, h=50) -- técnicamente ya
+    // pasaba pero con un margen casi nulo, se prefirió más aire.
+    const OKLCH_ESTILOS = {
+        neutral: { fillL: 0.22, fillC: 0.035, borderL: 0.33, borderC: 0.05 },
+        candidata: { fillL: 0.64, fillC: 0.09, borderL: 0.76, borderC: 0.10 },
+        actual: { fillL: 0.85, fillC: 0.06, borderL: 0.92, borderC: 0.022 },
+    };
 
     // --- CAPA 2: un color de acento FIJO (no depende de la posición) para
     // las 8 relaciones -- la identidad de cada tipo la dan la insignia y el
@@ -352,7 +398,12 @@ window.CirculoQuintas = (function () {
         insigniaCirculo.setAttribute('cx', pIns.x);
         insigniaCirculo.setAttribute('cy', pIns.y);
         insigniaCirculo.setAttribute('r', radioInsignia);
-        insigniaCirculo.setAttribute('class', 'circulo-quintas__insignia-circulo');
+        // Clase extra en el anillo menor (interior) para poder agrandar SOLO
+        // esa insignia en mobile sin tocar la del anillo mayor -- ver la
+        // regla @media en asegurarEstilosBase. El anillo mayor no la
+        // necesita: a 9px/9px ya tenía aire de sobra (ver el chequeo de
+        // superposición de la ronda anterior).
+        insigniaCirculo.setAttribute('class', 'circulo-quintas__insignia-circulo' + (modo === 'menor' ? ' circulo-quintas__insignia-circulo--menor' : ''));
         insigniaCirculo.style.fill = 'var(--surface)';
         insigniaCirculo.style.stroke = COLOR_RELACION;
         insigniaCirculo.style.strokeWidth = '1.5';
@@ -368,7 +419,7 @@ window.CirculoQuintas = (function () {
         insigniaTexto.setAttribute('y', pIns.y);
         insigniaTexto.setAttribute('text-anchor', 'middle');
         insigniaTexto.setAttribute('dominant-baseline', 'middle');
-        insigniaTexto.setAttribute('class', 'circulo-quintas__insignia-texto');
+        insigniaTexto.setAttribute('class', 'circulo-quintas__insignia-texto' + (modo === 'menor' ? ' circulo-quintas__insignia-texto--menor' : ''));
         insigniaTexto.style.fontSize = fuenteInsignia + 'px';
         insigniaTexto.style.fontWeight = '700';
         insigniaTexto.style.fill = COLOR_RELACION;
@@ -530,18 +581,27 @@ window.CirculoQuintas = (function () {
     function actualizarSlice(elementos, h, estado, factorGlow) {
         const estilo = ESTILOS[estado];
 
-        elementos.fondo.style.fill = hsl(h, estilo.fillS, estilo.fillL);
-        elementos.fondo.style.stroke = hsl(h, estilo.borderS, estilo.borderL);
-        elementos.fondo.style.strokeWidth = String(estilo.borderW);
-
         // El color del resplandor se deriva del BORDE del mismo estado --
         // la maqueta fija ancho+opacidad del resplandor pero no un color
         // propio, así que se reusa el del borde en vez de inventar un
         // tercer valor. factorGlow (<1 mientras OTRO sector está elevado,
         // 1 en cualquier otro caso) atenúa la opacidad del resplandor para
         // que la elevación quede como la señal dominante -- ver
-        // FACTOR_GLOW_NO_ELEVADO.
-        elementos.glow.style.stroke = hsla(h, estilo.borderS, estilo.borderL, estilo.glowOp * factorGlow);
+        // FACTOR_GLOW_NO_ELEVADO. SOPORTA_OKLCH decide una sola vez, acá y
+        // en todo lugar donde se pinta un color de CAPA 1, entre el oklch()
+        // de brillo uniforme (ver OKLCH_ESTILOS) y el hsl() de siempre --
+        // nunca ambos para el mismo elemento al mismo tiempo.
+        if (SOPORTA_OKLCH) {
+            const ok = OKLCH_ESTILOS[estado];
+            elementos.fondo.style.fill = oklch(ok.fillL, ok.fillC, h);
+            elementos.fondo.style.stroke = oklch(ok.borderL, ok.borderC, h);
+            elementos.glow.style.stroke = oklcha(ok.borderL, ok.borderC, h, estilo.glowOp * factorGlow);
+        } else {
+            elementos.fondo.style.fill = hsl(h, estilo.fillS, estilo.fillL);
+            elementos.fondo.style.stroke = hsl(h, estilo.borderS, estilo.borderL);
+            elementos.glow.style.stroke = hsla(h, estilo.borderS, estilo.borderL, estilo.glowOp * factorGlow);
+        }
+        elementos.fondo.style.strokeWidth = String(estilo.borderW);
         elementos.glow.style.strokeWidth = estilo.glowW + 'px';
 
         elementos.texto.style.fill = TEXTO_OSCURO[estado] ? hsl(h, 60, 8) : hsl(h, 25, 72);
@@ -928,17 +988,34 @@ window.CirculoQuintas = (function () {
             '.circulo-quintas__leyenda-fila { display: flex; align-items: center; gap: 0.4rem; }' +
             '.circulo-quintas__swatch-svg { width: 1.6rem; height: 1.6rem; flex-shrink: 0; }' +
             '.circulo-quintas__swatch-origen { width: 1.1rem; height: 1.1rem; min-width: 1.1rem; border-radius: 50%; display: inline-block; box-sizing: border-box; border: 2px dashed #ffffff; }' +
-            '.circulo-quintas__leyenda-relaciones { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 0.4rem; margin-top: 0.3rem; }' +
+            // Dos columnas por defecto (pedido: "reducir su alto" -- 8 filas
+            // apiladas de a una hacían la leyenda muy larga) -- el botón
+            // "Ver más relaciones" ocupa las dos columnas (grid-column:
+            // 1/-1) para no quedar metido adentro de una de ellas. Colapsa a
+            // UNA columna en pantallas angostas (@media más abajo) -- ahí sí
+            // apilar de a una es lo que entra sin forzar scroll horizontal.
+            '.circulo-quintas__leyenda-relaciones { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 22rem)); justify-content: center; gap: 0.4rem; margin-top: 0.3rem; }' +
+            '.circulo-quintas__leyenda-relaciones > .circulo-quintas__boton-ver-mas { grid-column: 1 / -1; justify-self: center; }' +
             '.circulo-quintas__boton-ver-mas { border: 1px solid var(--line-input, #4a4a4a); background: transparent; color: inherit; border-radius: 999px; padding: 0.3rem 0.9rem; font-size: 0.75rem; cursor: pointer; }' +
             '.circulo-quintas__boton-ver-mas:hover { opacity: 0.8; }' +
             '.circulo-quintas__boton-ver-mas:focus-visible { outline: 2px solid ' + COLOR_RELACION + '; outline-offset: 2px; }' +
-            '.circulo-quintas__leyenda-fila--relacion { width: 100%; max-width: 26rem; border: 1px solid var(--line-input, #4a4a4a); border-radius: 0.6rem; padding: 0.4rem 0.6rem; box-sizing: border-box; }' +
+            '.circulo-quintas__leyenda-fila--relacion { width: 100%; border: 1px solid var(--line-input, #4a4a4a); border-radius: 0.6rem; padding: 0.4rem 0.6rem; box-sizing: border-box; }' +
             '.circulo-quintas__leyenda-fila--relacion[hidden] { display: none !important; }' +
             '.circulo-quintas__leyenda-fila--relacion summary { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; list-style: none; }' +
             '.circulo-quintas__leyenda-fila--relacion summary::-webkit-details-marker { display: none; }' +
             '.circulo-quintas__leyenda-desc { margin: 0.35rem 0 0; font-size: 0.75rem; line-height: 1.4; }' +
             '.circulo-quintas__leyenda-caption { width: 100%; text-align: center; font-size: 0.75rem; color: var(--ink-soft); margin: 0.3rem 0 0; }' +
-            '@media (max-width: 480px) { .circulo-quintas__texto { font-size: 11px !important; } .circulo-quintas__leyenda { font-size: 0.7rem; gap: 0.45rem 0.7rem; } }';
+            '@media (max-width: 680px) { .circulo-quintas__leyenda-relaciones { grid-template-columns: minmax(0, 26rem); } }' +
+            // Insignias del anillo interior (menor) un poco más grandes en
+            // mobile, sin volver a pisar la etiqueta -- confirmado con el
+            // mismo cálculo de separación de la ronda anterior (sigue
+            // quedando ~13px de aire incluso con esta insignia más grande,
+            // porque la etiqueta del anillo también se achica a 11px acá
+            // mismo). `r`/font-size son propiedades CSS válidas sobre un
+            // <circle>/<text> SVG (CSS Fill & Stroke) y pisan el atributo
+            // puesto por JS -- no hace falta duplicar la lógica de creación
+            // del elemento por breakpoint.
+            '@media (max-width: 480px) { .circulo-quintas__texto { font-size: 11px !important; } .circulo-quintas__leyenda { font-size: 0.7rem; gap: 0.45rem 0.7rem; } .circulo-quintas__insignia-circulo--menor { r: 9px; } .circulo-quintas__insignia-texto--menor { font-size: 9px !important; } }';
         document.head.appendChild(style);
     }
 
