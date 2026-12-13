@@ -1,5 +1,7 @@
+from unittest.mock import patch
+
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from pagos.access import suscripcion_vigente, tema_es_accesible, tiene_acceso
@@ -157,6 +159,7 @@ class SuscripcionVigenteTests(TestCase):
         self.assertFalse(tiene_acceso(self.user, curso=curso))
 
 
+@override_settings(PAGOS_VENTAS_HABILITADAS=True)
 class CheckoutIniciarPlanAntiDobleTests(TestCase):
     """
     checkout_iniciar_plan: mismo chequeo "ya tiene acceso, no inicies otro checkout" que
@@ -168,6 +171,11 @@ class CheckoutIniciarPlanAntiDobleTests(TestCase):
     flujo, la vista sigue de largo e intenta llamar al proveedor, lo que acá siempre
     termina en 'pagos no disponible' (503) por falta de configuración -- un 302 a
     'dashboard' en cambio confirma que se cortó ANTES de intentar nada con el proveedor.
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True) a nivel de clase: estos tests
+    prueban el chequeo anti-doble, no el interruptor de ventas (ver
+    PagosVentasHabilitadasTests más abajo para ese) -- sin esto, el interruptor
+    (apagado por default) taparía el caso que de verdad se quiere probar acá.
     """
 
     @classmethod
@@ -210,3 +218,63 @@ class CheckoutIniciarPlanAntiDobleTests(TestCase):
         self.client.force_login(self.user)
         resp = self.client.get(f'/pagos/checkout/plan/{self.plan.codigo}/')
         self.assertEqual(resp.status_code, 503)
+
+
+class PagosVentasHabilitadasTests(TestCase):
+    """
+    PAGOS_VENTAS_HABILITADAS (setting, default False -- ver config/settings.py): mientras
+    esté apagado, checkout_iniciar_plan/checkout_iniciar_curso tienen que devolver
+    'pagos no disponible' SIEMPRE, incluso para un Plan/Curso perfectamente configurado
+    (mercadopago_plan_id/paypal_plan_id cargados, activo=True) -- es justamente la prueba
+    de que el interruptor corta ANTES de mirar esa configuración, no un efecto lateral de
+    que falte.
+
+    Confirmado con un mock de resolver_region(), no solo comparando el código de estado
+    503 en los dos casos (que sería ambiguo -- en este entorno de test, SIN credenciales
+    reales de proveedor, hasta con el switch prendido se termina en el mismo 503 por
+    PagosNoConfiguradoError): con el switch apagado, resolver_region() nunca se llama
+    (la vista cortó antes); con el switch prendido, sí se llama (la vista de verdad
+    siguió de largo e intentó resolver proveedor/moneda).
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(username='ventas_switch_test', password='x')
+        from trainer.models import Curso
+        cls.curso = Curso.objects.create(nombre='Curso switch test', codigo='curso-switch-test', es_gratuito=False, precio_ars=100, precio_usd=10)
+        from pagos.models import Plan
+        cls.plan = Plan.objects.create(
+            codigo='plan-switch-configurado', nombre='Plan configurado', precio_ars=100, precio_usd=10,
+            mercadopago_plan_id='mp-plan-123', paypal_plan_id='pp-plan-123',
+        )
+
+    def setUp(self):
+        self.client.force_login(self.user)
+
+    def test_plan_switch_apagado_no_disponible_sin_llegar_a_resolver_proveedor(self):
+        with override_settings(PAGOS_VENTAS_HABILITADAS=False):
+            with patch('pagos.views.resolver_region') as mock_resolver:
+                resp = self.client.get(f'/pagos/checkout/plan/{self.plan.codigo}/')
+        self.assertEqual(resp.status_code, 503)
+        self.assertTemplateUsed(resp, 'pagos/checkout_no_disponible.html')
+        mock_resolver.assert_not_called()
+
+    def test_curso_switch_apagado_no_disponible_sin_llegar_a_resolver_proveedor(self):
+        with override_settings(PAGOS_VENTAS_HABILITADAS=False):
+            with patch('pagos.views.resolver_region') as mock_resolver:
+                resp = self.client.get(f'/pagos/checkout/curso/{self.curso.codigo}/')
+        self.assertEqual(resp.status_code, 503)
+        self.assertTemplateUsed(resp, 'pagos/checkout_no_disponible.html')
+        mock_resolver.assert_not_called()
+
+    def test_plan_switch_encendido_si_llega_a_resolver_proveedor(self):
+        with override_settings(PAGOS_VENTAS_HABILITADAS=True):
+            with patch('pagos.views.resolver_region', return_value=('AR', 'ARS', 'mercadopago')) as mock_resolver:
+                self.client.get(f'/pagos/checkout/plan/{self.plan.codigo}/')
+        mock_resolver.assert_called_once()
+
+    def test_curso_switch_encendido_si_llega_a_resolver_proveedor(self):
+        with override_settings(PAGOS_VENTAS_HABILITADAS=True):
+            with patch('pagos.views.resolver_region', return_value=('AR', 'ARS', 'mercadopago')) as mock_resolver:
+                self.client.get(f'/pagos/checkout/curso/{self.curso.codigo}/')
+        mock_resolver.assert_called_once()

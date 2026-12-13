@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -35,7 +36,16 @@ def checkout_iniciar_plan(request, plan_codigo):
     real, ver CLAUDE.md). Redirige a 'dashboard' -- todavía no existe una página de
     planes a la que mandarlo con más contexto ("tu plan actual es X"); eso se resuelve en
     pagos/views.py:planes() cuando esa vista exista.
+
+    Interruptor PAGOS_VENTAS_HABILITADAS (settings, ver config/settings.py): mientras
+    esté apagado, esta vista nunca llega ni a resolver el Plan -- "no disponible" siempre,
+    sin importar si el plan/mercadopago_plan_id/paypal_plan_id están cargados. Esto es lo
+    que impide que alguien pague por URL directa aunque la página de planes todavía no
+    exista o esté mostrando los botones como "Próximamente".
     """
+    if not settings.PAGOS_VENTAS_HABILITADAS:
+        return render(request, 'pagos/checkout_no_disponible.html', status=503)
+
     plan = get_object_or_404(Plan, codigo=plan_codigo, activo=True)
     if suscripcion_vigente(request.user) is not None:
         return redirect('dashboard')
@@ -67,7 +77,13 @@ def checkout_iniciar_curso(request, curso_codigo):
     codigo, no por una fila puntual de Curso -- ver pagos/access.py). Toma nombre/precio
     de cualquier fila de Curso que comparta ese codigo (todas las variantes de idioma
     tienen el mismo precio -- si eso cambia, ajustar acá).
+
+    Mismo interruptor PAGOS_VENTAS_HABILITADAS que checkout_iniciar_plan -- ver el
+    comentario grande ahí.
     """
+    if not settings.PAGOS_VENTAS_HABILITADAS:
+        return render(request, 'pagos/checkout_no_disponible.html', status=503)
+
     from trainer.models import Curso
 
     curso = get_object_or_404(Curso, codigo=curso_codigo, activo=True)

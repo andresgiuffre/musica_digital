@@ -276,3 +276,18 @@ SERVER_EMAIL = DEFAULT_FROM_EMAIL
 # en pagos/webhooks.py cubre igual el caso de que EMAIL_HOST SÍ esté configurado pero el
 # envío falle en runtime por cualquier otro motivo).
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend' if EMAIL_HOST else 'django.core.mail.backends.console.EmailBackend'
+
+
+# ==============================================================================
+# PAGOS_VENTAS_HABILITADAS -- interruptor maestro de ventas, independiente de si un
+# Plan/Curso puntual ya tiene mercadopago_plan_id/paypal_plan_id cargado. Default False
+# a propósito: las renovaciones recurrentes de ningún proveedor están implementadas ni
+# verificadas todavía (ver CLAUDE.md, sección Payments) -- un usuario que pagara hoy
+# perdería el acceso al terminar el primer período sin que nada lo renueve solo. Mientras
+# esté en False, checkout_iniciar_plan/checkout_iniciar_curso (pagos/views.py) devuelven
+# "pagos no disponible" sin importar si el plan/curso está configurado del todo, y la
+# página de planes muestra todos los botones como "Próximamente" -- se prende recién
+# cuando las renovaciones se confirmen contra un sandbox real, cambiando esta variable de
+# entorno, sin tocar código.
+# ==============================================================================
+PAGOS_VENTAS_HABILITADAS = os.environ.get('PAGOS_VENTAS_HABILITADAS', 'False') == 'True'
