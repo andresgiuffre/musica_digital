@@ -20,6 +20,10 @@ se muestra en el idioma de sesión real -- base.html ya cae a LANGUAGE_CODE.
     }
     .grado-gab__item:hover { background: var(--primary-tint); color: var(--primary); text-decoration: none; }
     .grado-gab__vacio { color: var(--ink-soft); font-size: 0.875rem; margin: 0; }
+    /* Candado de Tema sin acceso -- sigue siendo clickeable (vitrina): el
+       click lleva a tema_detail normal, que es quien de verdad hace cumplir
+       el acceso y muestra la pantalla correspondiente. */
+    .grado-gab__candado { flex-shrink: 0; color: var(--ink-soft); margin-left: 0.5rem; }
 
     /* Modal de espera mientras se arma el PDF -- mismo patrón ya probado en
        orquestador_analizar.html (visualizador de barritas + reloj +
@@ -79,13 +83,17 @@ se muestra en el idioma de sesión real -- base.html ya cae a LANGUAGE_CODE.
         <div class="grado-gab">
             <h2 class="grado-gab__titulo">{% blocktrans with n=grado.numero titulo=grado.titulo_mostrado %}Grado {{ n }} — {{ titulo }}{% endblocktrans %}</h2>
             <div class="grado-gab__lista">
-                {% for tema in grado.temas.all %}
-                    {% if tema.activo %}
-                        <a href="{% url 'tema_detail' curso.id grado.numero tema.slug %}" class="grado-gab__item">
-                            <span>{{ tema.titulo_mostrado }}</span>
-                            <span>→</span>
-                        </a>
-                    {% endif %}
+                {% for tema in grado.temas_para_mostrar %}
+                    <a href="{% url 'tema_detail' curso.id grado.numero tema.slug %}" class="grado-gab__item">
+                        <span>{{ tema.titulo_mostrado }}</span>
+                        {% if tema.bloqueado %}
+                        <svg class="grado-gab__candado" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="16" height="16" role="img" aria-label="{% trans 'Requiere acceso' %}">
+                            <path fill-rule="evenodd" d="M10 1a4.5 4.5 0 00-4.5 4.5V9H5a2 2 0 00-2 2v6a2 2 0 002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-.5V5.5A4.5 4.5 0 0010 1zm3 8V5.5a3 3 0 10-6 0V9h6z" clip-rule="evenodd" />
+                        </svg>
+                        {% else %}
+                        <span>→</span>
+                        {% endif %}
+                    </a>
                 {% endfor %}
             </div>
         </div>

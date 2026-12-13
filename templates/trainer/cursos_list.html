@@ -13,9 +13,13 @@
         transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
     }
     .curso-gab:hover { border-color: var(--primary); box-shadow: var(--shadow-lift); transform: translateY(-6px); text-decoration: none; }
-    .curso-gab__titulo { font-size: 1.375rem; margin: 0; }
+    .curso-gab__titulo { font-size: 1.375rem; margin: 0; display: flex; align-items: center; gap: 0.5rem; }
     .curso-gab__texto { font-size: 0.875rem; color: var(--ink-soft); line-height: 1.6; margin: 0; }
     .cursos-gab__vacio { text-align: center; padding: 4rem 1rem; color: var(--ink-soft); }
+    /* Candado de "no tenés acceso todavía" -- el curso sigue siendo clickeable
+       (vitrina: se ve título/descripción igual, ver curso_detail), esto es
+       solo una marca visual previa al click. */
+    .curso-gab__candado { flex-shrink: 0; color: var(--ink-soft); }
 </style>
 {% endblock %}
 
@@ -35,7 +39,14 @@
     <div class="cursos-gab__grid">
         {% for curso in cursos %}
         <a href="{% url 'curso_detail' curso.id %}" class="curso-gab">
-            <h2 class="curso-gab__titulo">{{ curso.nombre_mostrado }}</h2>
+            <h2 class="curso-gab__titulo">
+                {{ curso.nombre_mostrado }}
+                {% if curso.bloqueado %}
+                <svg class="curso-gab__candado" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" width="18" height="18" role="img" aria-label="{% trans 'Requiere acceso' %}">
+                    <path fill-rule="evenodd" d="M10 1a4.5 4.5 0 00-4.5 4.5V9H5a2 2 0 00-2 2v6a2 2 0 002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-.5V5.5A4.5 4.5 0 0010 1zm3 8V5.5a3 3 0 10-6 0V9h6z" clip-rule="evenodd" />
+                </svg>
+                {% endif %}
+            </h2>
             <p class="curso-gab__texto">{{ curso.descripcion_corta_mostrado }}</p>
         </a>
         {% endfor %}

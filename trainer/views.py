@@ -2651,19 +2651,39 @@ def orquestacion_libre_ejercicio(request, fragmento_id):
 @login_required
 def cursos_list(request):
     from .models import Curso
+    from pagos.access import tiene_acceso
     # No filtra por idioma: el contenido bilingüe vive DENTRO de cada
     # BloqueContenido (ver texto_markdown_en/etc. en models.py), no en filas de
     # Curso separadas por idioma -- un curso activo se lista para cualquier
     # idioma de sesión, cada bloque muestra su propio texto ES/EN al abrirlo.
-    cursos = Curso.objects.filter(activo=True)
+    # Vitrina: TODOS los cursos activos se listan siempre (candado o no) --
+    # bloqueado se calcula acá, una sola vez, vía pagos.access.tiene_acceso
+    # (nunca leyendo es_gratuito/CompraIndividual/Suscripcion directo), para
+    # que la plantilla solo tenga que pintar un ícono, no decidir acceso.
+    cursos = list(Curso.objects.filter(activo=True))
+    for curso in cursos:
+        curso.bloqueado = not tiene_acceso(request.user, curso=curso)
     return render(request, 'trainer/cursos_list.html', {'cursos': cursos})
 
 
 @login_required
 def curso_detail(request, curso_id):
     from .models import Curso
+    from pagos.access import tema_es_accesible
     curso = get_object_or_404(Curso, id=curso_id, activo=True)
-    grados = curso.grados.filter(activo=True)
+    # Vitrina también acá: título/descripción/temario se ven siempre, incluso
+    # si el usuario no tiene acceso a nada del curso -- cada Tema individual
+    # lleva su propio candado (grado.temas_para_mostrar, calculado una vez acá
+    # vía tema_es_accesible, mismo motivo que arriba). El link de un Tema
+    # bloqueado sigue apuntando a tema_detail normal: esa vista es la que de
+    # verdad hace cumplir el acceso (ver ahí) y muestra la pantalla de acceso
+    # requerido -- no hace falta una URL ni una decisión de ruteo aparte acá.
+    grados = list(curso.grados.filter(activo=True))
+    for grado in grados:
+        temas = list(grado.temas.filter(activo=True))
+        for tema in temas:
+            tema.bloqueado = not tema_es_accesible(request.user, tema)
+        grado.temas_para_mostrar = temas
     return render(request, 'trainer/curso_detail.html', {'curso': curso, 'grados': grados})
 
 
@@ -3184,10 +3204,19 @@ def tema_detail(request, curso_id, grado_numero, tema_slug):
     # "este Tema no tiene partituras" -- el bug real que motivó este fix.
     from .models import Curso, Grado, Tema, PracticaDirigidaProgreso, RitmoMatematicaProgreso, CompletarCompasProgreso, LineasEspaciosProgreso, LigadurasPuntilloProgreso
     from .services import render_markdown_seguro
+    from pagos.access import tema_es_accesible
 
     curso = get_object_or_404(Curso, id=curso_id, activo=True)
     grado = get_object_or_404(Grado, curso=curso, numero=grado_numero, activo=True)
     tema = get_object_or_404(Tema, grado=grado, slug=tema_slug, activo=True)
+
+    # Gate real de acceso -- curso_detail/cursos_list solo pintan un candado
+    # (vitrina), ESTA es la vista que de verdad lo hace cumplir. 403 directo
+    # (no redirect) con la misma plantilla que pagos usa para "no disponible":
+    # evita un viaje de ida y vuelta extra y ya trae el link de compra de
+    # este curso puntual.
+    if not tema_es_accesible(request.user, tema):
+        return render(request, 'pagos/acceso_requerido.html', {'curso': curso, 'tema': tema}, status=403)
 
     # Navegación anterior/siguiente a través de TODO el curso (no solo dentro
     # del grado actual) -- orden estable: grado.numero primero, orden dentro
@@ -3269,7 +3298,10 @@ def bloque_imagen_archivo(request, bloque_id):
     request antes de que se ejecute la vista).
     """
     from .models import BloqueContenido
+    from pagos.access import tema_es_accesible
     bloque = get_object_or_404(BloqueContenido, id=bloque_id, tipo=BloqueContenido.IMAGEN)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return HttpResponseForbidden("No tenés acceso a este contenido.")
     archivo = bloque.imagen_mostrada
 
     extension = pathlib.Path(archivo.name).suffix.lower()
@@ -3299,9 +3331,12 @@ def bloque_video_archivo(request, bloque_id):
     el idioma real de la request acá.
     """
     from .models import BloqueContenido
+    from pagos.access import tema_es_accesible
     bloque = get_object_or_404(
         BloqueContenido, id=bloque_id, tipo=BloqueContenido.VIDEO, video_fuente=BloqueContenido.FUENTE_VIDEO_ARCHIVO,
     )
+    if not tema_es_accesible(request.user, bloque.tema):
+        return HttpResponseForbidden("No tenés acceso a este contenido.")
     archivo = bloque.video_archivo_mostrado
 
     extension = pathlib.Path(archivo.name).suffix.lower()
@@ -3330,7 +3365,10 @@ def bloque_practica_dirigida_archivo(request, bloque_id):
     comentario en el modelo.
     """
     from .models import BloqueContenido
+    from pagos.access import tema_es_accesible
     bloque = get_object_or_404(BloqueContenido, id=bloque_id, tipo=BloqueContenido.PRACTICA_DIRIGIDA)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return HttpResponseForbidden("No tenés acceso a este contenido.")
     if not _bloque_desbloqueado(bloque, request.user):
         return HttpResponseForbidden("Este ejercicio todavía está bloqueado.")
 
@@ -3358,8 +3396,11 @@ def practica_dirigida_registrar(request, bloque_id):
         return JsonResponse({'status': 'error', 'message': 'Método no permitido.'}, status=405)
 
     from .models import BloqueContenido, PracticaDirigidaProgreso
+    from pagos.access import tema_es_accesible
 
     bloque = get_object_or_404(BloqueContenido, id=bloque_id, tipo=BloqueContenido.PRACTICA_DIRIGIDA)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return JsonResponse({'status': 'error', 'message': 'No tenés acceso a este contenido.'}, status=403)
     if not _bloque_desbloqueado(bloque, request.user):
         return JsonResponse({'status': 'error', 'message': 'Este ejercicio todavía está bloqueado.'}, status=403)
 
@@ -3394,7 +3435,10 @@ def bloque_ligaduras_puntillo_archivo(request, bloque_id):
     directo, sin distinción de idioma).
     """
     from .models import BloqueContenido
+    from pagos.access import tema_es_accesible
     bloque = get_object_or_404(BloqueContenido, id=bloque_id, tipo=BloqueContenido.LIGADURAS_PUNTILLO)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return HttpResponseForbidden("No tenés acceso a este contenido.")
     if not _bloque_desbloqueado(bloque, request.user):
         return HttpResponseForbidden("Este ejercicio todavía está bloqueado.")
 
@@ -3424,8 +3468,11 @@ def bloque_ligaduras_puntillo_registrar(request, bloque_id):
         return JsonResponse({'status': 'error', 'message': 'Método no permitido.'}, status=405)
 
     from .models import BloqueContenido, LigadurasPuntilloProgreso
+    from pagos.access import tema_es_accesible
 
     bloque = get_object_or_404(BloqueContenido, id=bloque_id, tipo=BloqueContenido.LIGADURAS_PUNTILLO)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return JsonResponse({'status': 'error', 'message': 'No tenés acceso a este contenido.'}, status=403)
     if not _bloque_desbloqueado(bloque, request.user):
         return JsonResponse({'status': 'error', 'message': 'Este ejercicio todavía está bloqueado.'}, status=403)
 
@@ -3468,8 +3515,11 @@ def bloque_ritmo_matematica_registrar(request, bloque_id):
         return JsonResponse({'status': 'error', 'message': 'Método no permitido.'}, status=405)
 
     from .models import BloqueContenido, RitmoMatematicaProgreso
+    from pagos.access import tema_es_accesible
 
     bloque = get_object_or_404(BloqueContenido, id=bloque_id, tipo=BloqueContenido.RITMO_MATEMATICA)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return JsonResponse({'status': 'error', 'message': 'No tenés acceso a este contenido.'}, status=403)
     if not _bloque_desbloqueado(bloque, request.user):
         return JsonResponse({'status': 'error', 'message': 'Este ejercicio todavía está bloqueado.'}, status=403)
 
@@ -3500,8 +3550,11 @@ def bloque_completar_compas_registrar(request, bloque_id):
         return JsonResponse({'status': 'error', 'message': 'Método no permitido.'}, status=405)
 
     from .models import BloqueContenido, CompletarCompasProgreso
+    from pagos.access import tema_es_accesible
 
     bloque = get_object_or_404(BloqueContenido, id=bloque_id, tipo=BloqueContenido.COMPLETAR_COMPAS)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return JsonResponse({'status': 'error', 'message': 'No tenés acceso a este contenido.'}, status=403)
     if not _bloque_desbloqueado(bloque, request.user):
         return JsonResponse({'status': 'error', 'message': 'Este ejercicio todavía está bloqueado.'}, status=403)
 
@@ -3531,8 +3584,11 @@ def bloque_lineas_espacios_registrar(request, bloque_id):
         return JsonResponse({'status': 'error', 'message': 'Método no permitido.'}, status=405)
 
     from .models import BloqueContenido, LineasEspaciosProgreso
+    from pagos.access import tema_es_accesible
 
     bloque = get_object_or_404(BloqueContenido, id=bloque_id, tipo=BloqueContenido.LINEAS_ESPACIOS)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return JsonResponse({'status': 'error', 'message': 'No tenés acceso a este contenido.'}, status=403)
     if not _bloque_desbloqueado(bloque, request.user):
         return JsonResponse({'status': 'error', 'message': 'Este ejercicio todavía está bloqueado.'}, status=403)
 
@@ -3571,8 +3627,11 @@ def bloque_progreso_reiniciar(request, bloque_id):
         return JsonResponse({'status': 'error', 'message': 'Método no permitido.'}, status=405)
 
     from .models import BloqueContenido, PracticaDirigidaProgreso, RitmoMatematicaProgreso, CompletarCompasProgreso, LineasEspaciosProgreso, LigadurasPuntilloProgreso
+    from pagos.access import tema_es_accesible
 
     bloque = get_object_or_404(BloqueContenido, id=bloque_id)
+    if not tema_es_accesible(request.user, bloque.tema):
+        return JsonResponse({'status': 'error', 'message': 'No tenés acceso a este contenido.'}, status=403)
     tipos = _tipos_ejercicio()
     if bloque.tipo not in tipos:
         return JsonResponse({'status': 'error', 'message': 'Este bloque no tiene progreso para reiniciar.'}, status=400)

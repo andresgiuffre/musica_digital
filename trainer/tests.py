@@ -4,6 +4,7 @@ from unittest.mock import patch
 import music21
 from django.contrib.auth.models import User
 from django.test import Client, TestCase
+from django.urls import reverse
 
 from trainer.models import (
     Game, MusicalProject, Playlist, SheetMusic, RANGOS_COMODOS,
@@ -3194,3 +3195,197 @@ class MidiArmoniaAccesoYEndpointTests(TestCase):
                 content_type='application/json',
             )
             self.assertEqual(resp.status_code, 400, referencia_invalida)
+
+
+class CursosAccesoTests(TestCase):
+    """
+    Gating real de acceso a Cursos (cursos_list/curso_detail/tema_detail y los
+    endpoints de archivo/registrar de cada bloque) -- ver la auditoría en el
+    reporte del chat: ninguna de estas vistas llamaba a pagos.access antes de
+    este cambio, así que cualquier usuario logueado veía todo. Cubre las 8
+    personas pedidas (anónimo, logueado sin suscripción, Básico sin compra,
+    Básico con la compra, Pro, curso es_gratuito, suscripción vencida,
+    superusuario) contra páginas Y contra al menos un endpoint de archivo
+    (bloque_imagen_archivo) y uno de registrar (practica_dirigida_registrar),
+    porque "la página bloqueada pero el endpoint responde" es exactamente el
+    hueco que se está cerrando -- no alcanza con probar solo la página.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from trainer.models import Curso, Grado, Tema, BloqueContenido
+
+        cls.user_sin_sub = User.objects.create_user(username='sin_sub', password='x')
+        cls.user_basico = User.objects.create_user(username='basico', password='x')
+        cls.user_pro = User.objects.create_user(username='pro', password='x')
+        cls.user_vencido = User.objects.create_user(username='vencido', password='x')
+        cls.user_super = User.objects.create_user(username='admin_cursos', password='x', is_superuser=True)
+
+        cls.curso_pago = Curso.objects.create(nombre='Curso pago', codigo='curso-pago-acceso', es_gratuito=False)
+        cls.grado_pago = Grado.objects.create(curso=cls.curso_pago, numero=0, titulo='Grado 0')
+        cls.tema_pago = Tema.objects.create(grado=cls.grado_pago, titulo='Tema pago', slug='tema-pago', es_muestra_gratuita=False)
+        cls.bloque_imagen = BloqueContenido.objects.create(
+            tema=cls.tema_pago, tipo=BloqueContenido.IMAGEN,
+            imagen=SimpleUploadedFile('test.png', b'contenido-de-prueba', content_type='image/png'),
+        )
+        cls.bloque_practica = BloqueContenido.objects.create(
+            tema=cls.tema_pago, orden=1, tipo=BloqueContenido.PRACTICA_DIRIGIDA,
+            musicxml_practica=SimpleUploadedFile('p.musicxml', b'<score-partwise/>'),
+            precision_minima=80,
+        )
+
+        cls.curso_gratis = Curso.objects.create(nombre='Curso gratis', codigo='curso-gratis-acceso', es_gratuito=True)
+        cls.grado_gratis = Grado.objects.create(curso=cls.curso_gratis, numero=0, titulo='Grado 0')
+        cls.tema_gratis = Tema.objects.create(grado=cls.grado_gratis, titulo='Tema gratis', slug='tema-gratis')
+
+    def setUp(self):
+        from pagos.models import Plan, Suscripcion, CompraIndividual
+        from django.utils import timezone
+        import datetime
+
+        plan_basico = Plan.objects.create(codigo='basico-acceso-test', nombre='Básico', precio_ars=0, precio_usd=0, incluye_todos_los_cursos=False)
+        plan_pro = Plan.objects.create(codigo='pro-acceso-test', nombre='Pro', precio_ars=0, precio_usd=0, incluye_todos_los_cursos=True)
+
+        Suscripcion.objects.create(
+            usuario=self.user_basico, plan=plan_basico, proveedor='mercadopago', id_externo='sub_basico_acceso',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=30),
+        )
+        Suscripcion.objects.create(
+            usuario=self.user_pro, plan=plan_pro, proveedor='mercadopago', id_externo='sub_pro_acceso',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now(),
+            fecha_fin_periodo_actual=timezone.now() + datetime.timedelta(days=30),
+        )
+        # Vencida: tuvo el plan Pro (acceso a todo), pero el período ya terminó --
+        # tiene que quedar SIN acceso, nunca por estado, solo por la fecha.
+        Suscripcion.objects.create(
+            usuario=self.user_vencido, plan=plan_pro, proveedor='mercadopago', id_externo='sub_vencido_acceso',
+            moneda='ARS', precio_pagado=0, fecha_inicio=timezone.now() - datetime.timedelta(days=60),
+            fecha_fin_periodo_actual=timezone.now() - datetime.timedelta(days=1),
+        )
+        self._CompraIndividual = CompraIndividual
+
+    def _comprar_curso_pago(self, user):
+        self._CompraIndividual.objects.create(
+            usuario=user, curso_codigo=self.curso_pago.codigo, proveedor='mercadopago',
+            id_externo='compra_%s' % user.username, moneda='ARS', precio_pagado=0,
+        )
+
+    def _url_tema(self, tema):
+        return reverse('tema_detail', args=[tema.grado.curso.id, tema.grado.numero, tema.slug])
+
+    # --- Anónimo: @login_required ya debería redirigir a login en todo ---
+
+    def test_anonimo_redirige_a_login_en_paginas_y_endpoints(self):
+        for url in (
+            reverse('cursos_list'),
+            reverse('curso_detail', args=[self.curso_pago.id]),
+            self._url_tema(self.tema_pago),
+            reverse('bloque_imagen_archivo', args=[self.bloque_imagen.id]),
+        ):
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 302, url)
+            self.assertIn('/login/', resp.url, url)
+
+    # --- Logueado sin ninguna suscripción/compra ---
+
+    def test_sin_suscripcion_ve_candado_y_tema_bloqueado(self):
+        self.client.force_login(self.user_sin_sub)
+
+        resp = self.client.get(reverse('cursos_list'))
+        self.assertEqual(resp.status_code, 200)
+        por_id = {c.id: c for c in resp.context['cursos']}
+        self.assertTrue(por_id[self.curso_pago.id].bloqueado)
+        self.assertFalse(por_id[self.curso_gratis.id].bloqueado)
+
+        resp = self.client.get(reverse('curso_detail', args=[self.curso_pago.id]))
+        self.assertEqual(resp.status_code, 200)
+        temas = resp.context['grados'][0].temas_para_mostrar
+        self.assertTrue(temas[0].bloqueado)
+
+        resp = self.client.get(self._url_tema(self.tema_pago))
+        self.assertEqual(resp.status_code, 403)
+        self.assertTemplateUsed(resp, 'pagos/acceso_requerido.html')
+
+        resp = self.client.get(reverse('bloque_imagen_archivo', args=[self.bloque_imagen.id]))
+        self.assertEqual(resp.status_code, 403)
+
+        resp = self.client.post(
+            reverse('practica_dirigida_registrar', args=[self.bloque_practica.id]),
+            data=json.dumps({'correctas': 5, 'total': 5}), content_type='application/json',
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    # --- Básico sin la compra individual ---
+
+    def test_basico_sin_compra_sigue_bloqueado(self):
+        self.client.force_login(self.user_basico)
+        resp = self.client.get(self._url_tema(self.tema_pago))
+        self.assertEqual(resp.status_code, 403)
+
+    # --- Básico CON la compra individual ---
+
+    def test_basico_con_compra_tiene_acceso(self):
+        self._comprar_curso_pago(self.user_basico)
+        self.client.force_login(self.user_basico)
+
+        resp = self.client.get(reverse('cursos_list'))
+        por_id = {c.id: c for c in resp.context['cursos']}
+        self.assertFalse(por_id[self.curso_pago.id].bloqueado)
+
+        resp = self.client.get(self._url_tema(self.tema_pago))
+        self.assertEqual(resp.status_code, 200)
+
+        resp = self.client.get(reverse('bloque_imagen_archivo', args=[self.bloque_imagen.id]))
+        self.assertEqual(resp.status_code, 200)
+
+    # --- Pro: acceso a todos los cursos, sin compra individual ---
+
+    def test_pro_accede_a_curso_pago_sin_comprarlo(self):
+        self.client.force_login(self.user_pro)
+        resp = self.client.get(self._url_tema(self.tema_pago))
+        self.assertEqual(resp.status_code, 200)
+        resp = self.client.get(reverse('bloque_imagen_archivo', args=[self.bloque_imagen.id]))
+        self.assertEqual(resp.status_code, 200)
+
+    # --- Curso es_gratuito: accesible para cualquier usuario logueado ---
+
+    def test_curso_gratuito_accesible_sin_suscripcion_ni_compra(self):
+        self.client.force_login(self.user_sin_sub)
+        resp = self.client.get(self._url_tema(self.tema_gratis))
+        self.assertEqual(resp.status_code, 200)
+        resp = self.client.get(reverse('curso_detail', args=[self.curso_gratis.id]))
+        temas = resp.context['grados'][0].temas_para_mostrar
+        self.assertFalse(temas[0].bloqueado)
+
+    # --- Suscripción Pro ya vencida: nunca da acceso ---
+
+    def test_suscripcion_vencida_no_da_acceso(self):
+        self.client.force_login(self.user_vencido)
+        resp = self.client.get(self._url_tema(self.tema_pago))
+        self.assertEqual(resp.status_code, 403)
+
+    # --- Superusuario: nunca queda bloqueado, sin compra/suscripción ---
+
+    def test_superusuario_accede_a_todo_sin_comprar_ni_suscribirse(self):
+        self.client.force_login(self.user_super)
+
+        resp = self.client.get(reverse('cursos_list'))
+        por_id = {c.id: c for c in resp.context['cursos']}
+        self.assertFalse(por_id[self.curso_pago.id].bloqueado)
+
+        resp = self.client.get(self._url_tema(self.tema_pago))
+        self.assertEqual(resp.status_code, 200)
+
+        resp = self.client.get(reverse('bloque_imagen_archivo', args=[self.bloque_imagen.id]))
+        self.assertEqual(resp.status_code, 200)
+
+        resp = self.client.post(
+            reverse('practica_dirigida_registrar', args=[self.bloque_practica.id]),
+            data=json.dumps({'correctas': 1, 'total': 1}), content_type='application/json',
+        )
+        # 200 o lo que corresponda por el bloqueo SECUENCIAL propio del
+        # ejercicio (_bloque_desbloqueado) -- lo que NO puede pasar es un 403
+        # por falta de acceso al curso, que es lo que este test verifica.
+        self.assertNotEqual(resp.status_code, 403)
