@@ -110,7 +110,7 @@ class EventosEjecucionTests(TestCase):
         s.insert(0, treble)
         s.insert(0, bass)
 
-        eventos = _eventos_ejecucion(s)
+        eventos, _, _ = _eventos_ejecucion(s)
         secuencia_compases = []
         for e in eventos:
             if not secuencia_compases or secuencia_compases[-1] != e['compas_impreso']:
@@ -148,7 +148,7 @@ class EventosEjecucionTests(TestCase):
 
         s.insert(0, part)
 
-        eventos = _eventos_ejecucion(s)
+        eventos, _, _ = _eventos_ejecucion(s)
         ataques = [e for e in eventos if not e['es_ligadura_continuacion']]
         continuaciones = [e for e in eventos if e['es_ligadura_continuacion']]
 
@@ -170,7 +170,7 @@ class EventosEjecucionTests(TestCase):
         part.append(m)
         s.insert(0, part)
 
-        eventos = _eventos_ejecucion(s)
+        eventos, _, _ = _eventos_ejecucion(s)
         pitches = [e['pitch'] for e in eventos]
         self.assertEqual(pitches, ['A4'])
 
@@ -193,7 +193,7 @@ class EventosEjecucionTests(TestCase):
         part.append(m)
         s.insert(0, part)
 
-        eventos = _eventos_ejecucion(s)
+        eventos, _, _ = _eventos_ejecucion(s)
 
         self.assertEqual(len(eventos), 3)
         pitches = sorted(e['pitch'] for e in eventos)
@@ -253,7 +253,7 @@ class EventosEjecucionTests(TestCase):
         s.insert(0, treble)
         s.insert(0, bass)
 
-        eventos = _eventos_ejecucion(s)
+        eventos, _, _ = _eventos_ejecucion(s)
 
         offsets = [e['offset_global'] for e in eventos]
         self.assertEqual(offsets, sorted(offsets), "offset_global debe ser monótono no decreciente")
@@ -287,7 +287,7 @@ class EventosEjecucionTests(TestCase):
         part.append(m)
         s.insert(0, part)
 
-        eventos = _eventos_ejecucion(s)
+        eventos, _, _ = _eventos_ejecucion(s)
 
         try:
             serializado = json.dumps({'status': 'success', 'eventos': eventos})
