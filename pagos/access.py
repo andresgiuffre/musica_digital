@@ -33,7 +33,16 @@ def tiene_acceso(usuario, feature=None, curso=None):
     cursos son @login_required hoy, así que en la práctica esto no se ejercita todavía;
     se diseña así para que la función sea correcta también si algún día se usa desde una
     vista pública).
+
+    Bypass de superusuario: resuelto acá, en el ÚNICO lugar del sitio que decide acceso,
+    para que un admin (is_superuser) nunca quede bloqueado por una suscripción/compra que
+    no tiene sentido pedirle -- ni por mantenimiento normal del contenido (revisar un
+    curso recién cargado) ni por soporte (reproducir lo que ve un usuario con problemas
+    de acceso). Antes que cualquier otra regla, incluido feature/curso=None.
     """
+    if usuario is not None and getattr(usuario, 'is_superuser', False):
+        return True
+
     if curso is not None and getattr(curso, 'es_gratuito', False):
         return True
 
