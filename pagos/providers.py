@@ -3,10 +3,53 @@ import re
 import hmac
 import hashlib
 import logging
+import time
 
 import requests
 
 logger = logging.getLogger(__name__)
+
+# Reintento corto para consultas EN VIVO al proveedor (GET preapproval/authorized_payment/
+# subscription) desde un webhook o el comando reconciliar_suscripciones -- cubre un fallo
+# transitorio de red/transporte (timeout, conexión rechazada, o un 5xx/429 que puede venir
+# del proveedor o de un proxy intermedio, ej. el proxy de PythonAnywhere en cuentas free,
+# ver CLAUDE.md). Un solo reintento, espera corta -- esto NO es para esperar a que el
+# proveedor "se recupere" de verdad, es para absorber un error de un segundo; si sigue
+# fallando después del reintento, el caller (pagos/webhooks.py) responde un código de
+# error real al webhook para que el proveedor reintente la notificación más tarde, nunca
+# 200 sin haber podido procesar.
+MAX_INTENTOS_CONSULTA_PROVEEDOR = 2
+ESPERA_REINTENTO_SEG = 2
+
+
+def consultar_con_reintento(funcion, *args, **kwargs):
+    """
+    Ejecuta funcion(*args, **kwargs) con un reintento corto si falla por
+    requests.exceptions.RequestException (incluye timeouts, errores de conexión, y los
+    status >= 400 que obtener_pago_mercadopago()/obtener_preapproval_mercadopago()/
+    obtener_authorized_payment_mercadopago() convierten explícitamente en esa excepción
+    -- el SDK de MercadoPago NUNCA levanta excepción por sí solo en un status de error,
+    confirmado leyendo mercadopago/http/http_client.py, así que sin esa conversión un
+    5xx pasaría desapercibido como si fuera una respuesta válida).
+
+    PagosNoConfiguradoError (credencial faltante) NUNCA pasa por acá -- no es un fallo
+    transitorio, reintentar no lo arregla, así que ninguna función que la levante debería
+    envolverse con este helper esperando que lo haga; de todos modos, si ocurriera, no es
+    un RequestException y se propaga de inmediato en el primer intento.
+
+    Si el último intento también falla, deja propagar la excepción de requests tal cual
+    -- es lo que pagos/webhooks.py usa para responder un código de error real al
+    proveedor (en vez de 200) y loguear un EventoPago con requiere_atencion=True.
+    """
+    ultimo_error = None
+    for intento in range(MAX_INTENTOS_CONSULTA_PROVEEDOR):
+        try:
+            return funcion(*args, **kwargs)
+        except requests.exceptions.RequestException as e:
+            ultimo_error = e
+            if intento < MAX_INTENTOS_CONSULTA_PROVEEDOR - 1:
+                time.sleep(ESPERA_REINTENTO_SEG)
+    raise ultimo_error
 
 
 class PagosNoConfiguradoError(Exception):
@@ -181,18 +224,52 @@ def crear_checkout_mercadopago_plan(usuario_id, plan_id, plan_id_preaprobacion, 
     return resultado["response"]["init_point"]
 
 
+def _verificar_respuesta_mercadopago(resultado, contexto):
+    """
+    El SDK de mercadopago (confirmado leyendo mercadopago/http/http_client.py) NUNCA
+    levanta excepción por un status de error -- siempre devuelve {"status": codigo,
+    "response": cuerpo}, incluso en un 404/500/503. Sin este chequeo, un fallo real del
+    proveedor (o de un proxy intermedio, ver CLAUDE.md) se trataría como una respuesta
+    válida con datos vacíos/raros, nunca como el fallo de red/transporte que en realidad
+    es -- rompiendo el reintento de consultar_con_reintento() y la respuesta de error al
+    webhook que depende de que esto sea un requests.exceptions.RequestException real.
+    """
+    if resultado['status'] >= 400:
+        raise requests.exceptions.HTTPError(
+            f"MercadoPago {contexto} devolvió status={resultado['status']}: {resultado.get('response')!r}"
+        )
+    return resultado['response']
+
+
 def obtener_pago_mercadopago(payment_id):
     """El webhook de pagos de MercadoPago solo trae {type, data.id} -- hace falta esta
     consulta aparte para saber status/external_reference/monto reales del pago."""
     sdk = _mercadopago_sdk()
-    return sdk.payment().get(payment_id)["response"]
+    return _verificar_respuesta_mercadopago(sdk.payment().get(payment_id), f"/v1/payments/{payment_id}")
 
 
 def obtener_preapproval_mercadopago(preapproval_id):
     """Igual que obtener_pago_mercadopago() pero para eventos de tipo
-    subscription_preapproval (altas/bajas/cambios de una Preapproval)."""
+    subscription_preapproval (altas/bajas/cambios de una Preapproval). La respuesta trae
+    next_payment_date (fecha real del próximo cobro, ver
+    pagos/webhooks.py:sincronizar_suscripcion_mercadopago())."""
     sdk = _mercadopago_sdk()
-    return sdk.preapproval().get(preapproval_id)["response"]
+    return _verificar_respuesta_mercadopago(sdk.preapproval().get(preapproval_id), f"/preapproval/{preapproval_id}")
+
+
+def obtener_authorized_payment_mercadopago(authorized_payment_id):
+    """
+    El webhook subscription_authorized_payment (cada intento de cobro recurrente de una
+    suscripción) también solo trae {type, data.id} -- esta consulta trae preapproval_id
+    (a qué Suscripcion pertenece) y payment.status real (approved/rejected/cancelled/
+    pending/...). La documentación pública de MercadoPago llama a este recurso
+    "authorized payment" (endpoint /authorized_payments/{id}); el SDK lo expone con el
+    nombre interno "invoice" (sdk.invoice()) -- mismo recurso, dos nombres distintos.
+    """
+    sdk = _mercadopago_sdk()
+    return _verificar_respuesta_mercadopago(
+        sdk.invoice().get(authorized_payment_id), f"/authorized_payments/{authorized_payment_id}"
+    )
 
 
 def verificar_firma_mercadopago(request):
@@ -336,6 +413,30 @@ def capturar_orden_paypal(order_id):
     resp = requests.post(
         f'{_paypal_base_url()}/v2/checkout/orders/{order_id}/capture',
         headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
+        timeout=10,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def obtener_suscripcion_paypal(subscription_id):
+    """
+    GET /v1/billing/subscriptions/{id} -- status y billing_info.next_billing_time (fecha
+    real del próximo cobro) en vivo. confirmado contra el schema OpenAPI oficial
+    (paypal/paypal-rest-api-specifications, billing_subscriptions_v1.json): "status" es
+    top-level, "custom_id" se combina al objeto vía allOf pero funciona igual como
+    sub['custom_id'] en la respuesta real, y next_billing_time vive bajo billing_info.
+
+    A diferencia de los webhooks que ya traen el recurso completo inline (ACTIVATED/
+    CANCELLED/PAYMENT.FAILED), esta consulta aparte hace falta para PAYMENT.SALE.COMPLETED
+    (el recurso ahí es el Sale/pago, no la Subscription -- no trae custom_id utilizable,
+    ver _aplicar_evento_paypal()) y para reconciliar_suscripciones (que no parte de
+    ningún webhook).
+    """
+    token = _paypal_access_token()
+    resp = requests.get(
+        f'{_paypal_base_url()}/v1/billing/subscriptions/{subscription_id}',
+        headers={'Authorization': f'Bearer {token}'},
         timeout=10,
     )
     resp.raise_for_status()
