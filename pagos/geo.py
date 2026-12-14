@@ -35,29 +35,68 @@ GEOIP_DIAS_AVISO_DESACTUALIZADO = 60
 PAISES_ARS = {'AR'}
 
 
+def _geoip2_disponible():
+    """
+    Si el paquete geoip2 se puede importar -- independiente de si el archivo .mmdb
+    existe. Chequeado aparte (no asumido) porque en producción se instala con
+    `pip install --no-deps geoip2 maxminddb` (ver requirements.txt) para evitar jalar
+    aiohttp -- un error de instalación ahí deja GEOIP_DB_PATH apuntando a un archivo real
+    pero sin forma de leerlo, un modo de falla real y distinto de "no configurado" que
+    antes pasaba casi desapercibido (geoip_info() no lo distinguía de nada).
+    """
+    try:
+        import geoip2.database  # noqa: F401
+        import geoip2.errors  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def geoip_info():
     """
     Estado actual de la base GeoIP configurada vía GEOIP_DB_PATH -- NUNCA lanza, es
     puramente informativo. Usado por el management command probar_geoip (diagnóstico de
     consola) y por pagos/views.py:planes() (aviso SOLO para staff de que la detección
-    automática de país está inactiva -- ver ahí por qué nunca se le muestra esto a un
-    usuario común).
+    automática de país no está funcionando -- ver ahí por qué nunca se le muestra esto a
+    un usuario común).
 
-    Devuelve siempre las 4 claves, aunque la base no esté configurada:
-      - 'activo': bool -- True si GEOIP_DB_PATH apunta a un archivo que existe.
+    Devuelve siempre las 5 claves:
+      - 'activo': bool -- True solo si 'archivo_existe' Y 'paquete_disponible' son
+        ambos True, es decir, si una resolución real de país podría funcionar ahora
+        mismo. Las otras 4 claves existen para que el consumidor (el aviso staff, sobre
+        todo) pueda distinguir POR QUÉ 'activo' es False en vez de limitarse a decir
+        "inactivo" sin más -- "nunca se configuró nada" y "se configuró pero el paquete
+        no se instaló bien" son dos problemas con remedios distintos.
       - 'ruta': el valor de GEOIP_DB_PATH tal cual (puede ser None si ni siquiera está
         definida la variable de entorno).
-      - 'edad_dias': antigüedad del archivo en días (mtime), o None si 'activo' es False.
+      - 'archivo_existe': bool -- True si 'ruta' apunta a un archivo que existe.
+      - 'paquete_disponible': bool -- True si `import geoip2.database` funciona, sin
+        importar si 'archivo_existe'.
+      - 'edad_dias': antigüedad del archivo en días (mtime), o None si 'archivo_existe'
+        es False. Independiente de 'paquete_disponible' -- la antigüedad del archivo no
+        depende de si el paquete que lo lee está instalado.
       - 'desactualizado': True si 'edad_dias' supera GEOIP_DIAS_AVISO_DESACTUALIZADO.
     """
     db_path = os.environ.get(_DB_PATH_ENV)
-    if not db_path or not os.path.isfile(db_path):
-        return {'activo': False, 'ruta': db_path or None, 'edad_dias': None, 'desactualizado': False}
+    archivo_existe = bool(db_path) and os.path.isfile(db_path)
+    paquete_disponible = _geoip2_disponible()
+
+    if not archivo_existe:
+        return {
+            'activo': False,
+            'ruta': db_path or None,
+            'archivo_existe': False,
+            'paquete_disponible': paquete_disponible,
+            'edad_dias': None,
+            'desactualizado': False,
+        }
 
     edad_dias = int((time.time() - os.path.getmtime(db_path)) / 86400)
     return {
-        'activo': True,
+        'activo': paquete_disponible,
         'ruta': db_path,
+        'archivo_existe': True,
+        'paquete_disponible': paquete_disponible,
         'edad_dias': edad_dias,
         'desactualizado': edad_dias > GEOIP_DIAS_AVISO_DESACTUALIZADO,
     }
@@ -120,16 +159,14 @@ def _override_de_region_permitido(request):
 def _pais_desde_ip(ip):
     info = geoip_info()
     if not info['activo']:
+        if info['archivo_existe'] and not info['paquete_disponible']:
+            logger.warning("pagos.geo: GEOIP_DB_PATH apunta a un archivo real pero el paquete geoip2 no se puede importar -- se omite la detección automática de región.")
         return None
-    db_path = info['ruta']
+
+    import geoip2.database
+    import geoip2.errors
     try:
-        import geoip2.database
-        import geoip2.errors
-    except ImportError:
-        logger.warning("pagos.geo: paquete geoip2 no instalado, se omite la detección automática de región.")
-        return None
-    try:
-        with geoip2.database.Reader(db_path) as reader:
+        with geoip2.database.Reader(info['ruta']) as reader:
             return reader.country(ip).country.iso_code
     except (geoip2.errors.AddressNotFoundError, ValueError, OSError) as e:
         logger.info(f"pagos.geo: no se pudo resolver país para IP -- {e}")

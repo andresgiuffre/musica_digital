@@ -19,4 +19,12 @@ nh3==0.3.7
 # pagos/ -- ver plan de la sesión que introdujo el app para la justificación de cada uno.
 mercadopago==3.5.0
 requests==2.34.2
+# geoip2/maxminddb (pagos/geo.py): solo se usa geoip2.database.Reader, el lector local de
+# archivos .mmdb -- nunca el cliente de web service, que es lo que arrastra aiohttp/requests
+# como dependencias de geoip2. En producción (PythonAnywhere, disco casi lleno) se
+# instalaron con `pip install --no-deps geoip2 maxminddb` específicamente para evitar jalar
+# aiohttp (geoip2 normal los declara como dependencias obligatorias, aunque esta app nunca
+# los importa). maxminddb se declara acá explícito porque, sin --deps normales, pip no lo
+# resuelve solo a partir de geoip2.
 geoip2==5.3.0
+maxminddb==3.1.1

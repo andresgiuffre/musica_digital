@@ -467,36 +467,54 @@ class PlanesPaginaTests(TestCase):
         self.assertEqual(list(resp.context['planes_data']), [])
         self.assertContains(resp, 'Todavía no hay planes disponibles.')
 
-    # --- Aviso staff de detección GeoIP inactiva (point 4 del pedido de GeoIP) ---
+    # --- Aviso staff de detección GeoIP no funcionando (point 4 del pedido de GeoIP,
+    # más el ajuste posterior que distingue "nunca configurado" de "configurado pero el
+    # paquete no se instaló bien") ---
+
+    _GEOIP_ACTIVO = {'activo': True, 'ruta': '/x.mmdb', 'archivo_existe': True, 'paquete_disponible': True, 'edad_dias': 1, 'desactualizado': False}
+    _GEOIP_NUNCA_CONFIGURADO = {'activo': False, 'ruta': None, 'archivo_existe': False, 'paquete_disponible': True, 'edad_dias': None, 'desactualizado': False}
+    _GEOIP_ARCHIVO_SIN_PAQUETE = {'activo': False, 'ruta': '/x.mmdb', 'archivo_existe': True, 'paquete_disponible': False, 'edad_dias': 1, 'desactualizado': False}
 
     @override_settings(PAGOS_VENTAS_HABILITADAS=True)
-    def test_staff_ve_aviso_si_geoip_esta_inactivo(self):
+    def test_staff_ve_aviso_generico_si_geoip_nunca_se_configuro(self):
         """GEOIP_DB_PATH no está configurada en este entorno de test -- geoip_info()
         ya devuelve 'activo': False sin necesidad de mockear nada."""
         self.client.force_login(self.staff)
         resp = self._get(region='AR')
-        self.assertTrue(resp.context['mostrar_aviso_geoip_inactivo'])
+        self.assertIsNotNone(resp.context['aviso_geoip_staff'])
         self.assertContains(resp, 'Aviso solo para staff')
+        self.assertContains(resp, 'está inactiva')
+        self.assertNotContains(resp, 'falta instalar')
 
     @override_settings(PAGOS_VENTAS_HABILITADAS=True)
-    def test_usuario_comun_nunca_ve_el_aviso_este_activo_o_no(self):
-        """El aviso es exclusivamente para staff -- un usuario común jamás lo ve, sin
-        importar el estado real de la detección."""
-        resp = self._get(region='AR')
-        self.assertFalse(resp.context['mostrar_aviso_geoip_inactivo'])
-        self.assertNotContains(resp, 'Aviso solo para staff')
-
-        with patch('pagos.views.geoip_info', return_value={'activo': True, 'ruta': '/x.mmdb', 'edad_dias': 1, 'desactualizado': False}):
-            resp = self._get(region='AR')
-        self.assertFalse(resp.context['mostrar_aviso_geoip_inactivo'])
-        self.assertNotContains(resp, 'Aviso solo para staff')
-
-    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
-    def test_staff_no_ve_el_aviso_si_geoip_esta_activo(self):
+    def test_staff_ve_aviso_especifico_si_archivo_existe_pero_falta_el_paquete(self):
+        """Caso distinto, agregado a pedido: el archivo .mmdb está configurado y
+        presente, pero el paquete geoip2 no se puede importar -- antes esto se
+        confundía con 'inactivo' sin más; ahora el staff ve explícitamente cuál de
+        las dos causas es."""
         self.client.force_login(self.staff)
-        with patch('pagos.views.geoip_info', return_value={'activo': True, 'ruta': '/x.mmdb', 'edad_dias': 1, 'desactualizado': False}):
+        with patch('pagos.views.geoip_info', return_value=self._GEOIP_ARCHIVO_SIN_PAQUETE):
             resp = self._get(region='AR')
-        self.assertFalse(resp.context['mostrar_aviso_geoip_inactivo'])
+        self.assertIsNotNone(resp.context['aviso_geoip_staff'])
+        self.assertContains(resp, 'Aviso solo para staff')
+        self.assertContains(resp, 'falta instalar')
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_usuario_comun_nunca_ve_el_aviso_en_ningun_caso(self):
+        """El aviso es exclusivamente para staff -- un usuario común jamás lo ve, sin
+        importar la causa real de la falla (o si no hay falla)."""
+        for mock_info in (self._GEOIP_NUNCA_CONFIGURADO, self._GEOIP_ARCHIVO_SIN_PAQUETE, self._GEOIP_ACTIVO):
+            with patch('pagos.views.geoip_info', return_value=mock_info):
+                resp = self._get(region='AR')
+            self.assertIsNone(resp.context['aviso_geoip_staff'])
+            self.assertNotContains(resp, 'Aviso solo para staff')
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_staff_no_ve_ningun_aviso_si_geoip_esta_activo(self):
+        self.client.force_login(self.staff)
+        with patch('pagos.views.geoip_info', return_value=self._GEOIP_ACTIVO):
+            resp = self._get(region='AR')
+        self.assertIsNone(resp.context['aviso_geoip_staff'])
         self.assertNotContains(resp, 'Aviso solo para staff')
 
 
@@ -672,18 +690,24 @@ class AtribucionGeoipFooterTests(TestCase):
 class GeoipInfoTests(TestCase):
     """
     pagos/geo.py:geoip_info() -- el único lugar que decide si la base GeoIP está
-    "activa" (GEOIP_DB_PATH apunta a un archivo que existe), consumido por el comando
+    "activa" (archivo presente Y paquete geoip2 importable), consumido por el comando
     probar_geoip, el footer de atribución a DB-IP y el aviso staff de la página de
     planes. Comportamiento seguro (point 3 del pedido original): base ausente -> 'activo'
     False siempre, nunca una excepción, sea cual sea la causa (variable sin definir,
-    variable apuntando a un archivo que no existe).
+    variable apuntando a un archivo que no existe, o -- caso agregado a pedido -- archivo
+    presente pero paquete no instalado correctamente).
     """
 
     def test_sin_geoip_db_path_definida(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('GEOIP_DB_PATH', None)
             info = geoip_info()
-        self.assertEqual(info, {'activo': False, 'ruta': None, 'edad_dias': None, 'desactualizado': False})
+        # paquete_disponible es True en este entorno de test (geoip2 sí está instalado
+        # acá) -- lo que importa es que 'activo' sea False igual, porque no hay archivo.
+        self.assertEqual(info, {
+            'activo': False, 'ruta': None, 'archivo_existe': False,
+            'paquete_disponible': True, 'edad_dias': None, 'desactualizado': False,
+        })
 
     def test_geoip_db_path_apunta_a_archivo_inexistente(self):
         ruta_falsa = os.path.join(tempfile.gettempdir(), 'dbip-country-lite-que-no-existe.mmdb')
@@ -691,6 +715,7 @@ class GeoipInfoTests(TestCase):
         with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta_falsa}):
             info = geoip_info()
         self.assertFalse(info['activo'])
+        self.assertFalse(info['archivo_existe'])
         self.assertEqual(info['ruta'], ruta_falsa)
 
     def test_archivo_existente_y_reciente_no_esta_desactualizado(self):
@@ -700,6 +725,8 @@ class GeoipInfoTests(TestCase):
             with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta}):
                 info = geoip_info()
             self.assertTrue(info['activo'])
+            self.assertTrue(info['archivo_existe'])
+            self.assertTrue(info['paquete_disponible'])
             self.assertEqual(info['ruta'], ruta)
             self.assertEqual(info['edad_dias'], 0)
             self.assertFalse(info['desactualizado'])
@@ -720,6 +747,24 @@ class GeoipInfoTests(TestCase):
         finally:
             os.remove(ruta)
 
+    def test_archivo_existe_pero_paquete_no_se_puede_importar(self):
+        """Caso agregado a pedido: GEOIP_DB_PATH apunta a un archivo real, pero geoip2
+        no se puede importar (ej. una instalación rota con --no-deps en producción) --
+        'activo' tiene que quedar en False igual, distinguible de 'archivo_existe'
+        (True) para que el aviso staff pueda explicar la causa real."""
+        with tempfile.NamedTemporaryFile(suffix='.mmdb', delete=False) as f:
+            ruta = f.name
+        try:
+            with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta}):
+                with patch('pagos.geo._geoip2_disponible', return_value=False):
+                    info = geoip_info()
+            self.assertFalse(info['activo'])
+            self.assertTrue(info['archivo_existe'])
+            self.assertFalse(info['paquete_disponible'])
+            self.assertIsNotNone(info['edad_dias'])
+        finally:
+            os.remove(ruta)
+
 
 class PaisDesdeIpTests(TestCase):
     """
@@ -735,6 +780,16 @@ class PaisDesdeIpTests(TestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('GEOIP_DB_PATH', None)
             self.assertIsNone(_pais_desde_ip('200.1.2.3'))
+
+    def test_archivo_existe_pero_falta_el_paquete_devuelve_none(self):
+        with tempfile.NamedTemporaryFile(suffix='.mmdb', delete=False) as f:
+            ruta = f.name
+        try:
+            with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta}):
+                with patch('pagos.geo._geoip2_disponible', return_value=False):
+                    self.assertIsNone(_pais_desde_ip('200.1.2.3'))
+        finally:
+            os.remove(ruta)
 
     def test_base_activa_pero_ip_no_encontrada_devuelve_none(self):
         import geoip2.errors
@@ -787,6 +842,19 @@ class ProbarGeoipCommandTests(TestCase):
             codigo, salida = self._run()
         self.assertNotEqual(codigo, 0)
         self.assertIn('INACTIVO', salida)
+        self.assertNotIn('paquete geoip2', salida)
+
+    def test_archivo_existe_pero_falta_paquete_lo_dice_explicitamente(self):
+        """Caso agregado a pedido -- antes esto se reportaba como 'INACTIVO' sin más,
+        igual que 'nunca configurado'; ahora el mensaje distingue la causa real."""
+        with patch('pagos.management.commands.probar_geoip.geoip_info', return_value={
+            'activo': False, 'ruta': '/x.mmdb', 'archivo_existe': True,
+            'paquete_disponible': False, 'edad_dias': 1, 'desactualizado': False,
+        }):
+            codigo, salida = self._run()
+        self.assertNotEqual(codigo, 0)
+        self.assertIn('INACTIVO', salida)
+        self.assertIn('paquete geoip2', salida)
 
     def test_base_activa_y_reciente_sale_sin_error(self):
         with patch('pagos.management.commands.probar_geoip.geoip_info', return_value={
@@ -1001,3 +1069,52 @@ class WebhookAuditoriaTests(TestCase):
             usuario, detalle = _aplicar_evento_mercadopago('payment', 'pago_test_curso_inexistente')
         self.assertFalse(CompraIndividual.objects.filter(id_externo='pago_test_curso_inexistente').exists())
         self.assertIn('no existe', detalle)
+
+
+class ComentariosTemplateNoFiltradosTests(TestCase):
+    """
+    Regresión: un comentario Django `{# ... #}` partido en varias líneas NO se parsea
+    como comentario (el tag de una sola línea exige que abra y cierre en la misma
+    línea -- ver la Internationalization section de CLAUDE.md) y su texto se renderiza
+    tal cual, visible, en la página real. Esto pasó de verdad dos veces en esta etapa
+    (templates/base.html -- el footer con la atribución a DB-IP -- y
+    templates/pagos/checkout_retorno.html, ambos ya corregidos a `{% comment %}`), no
+    es un riesgo hipotético.
+
+    Renderiza las páginas principales (incluidas las tocadas en esta etapa) y falla si
+    aparece `{#` o `#}` literal en el HTML devuelto -- cubre cualquier template nuevo
+    con el mismo error, no solo los dos ya encontrados.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = User.objects.create_user(username='comentarios_test', password='x')
+
+    def setUp(self):
+        self.client.force_login(self.usuario)
+
+    def _assert_sin_comentarios_filtrados(self, url_name, *args):
+        resp = self.client.get(reverse(url_name, args=args) if args else reverse(url_name))
+        contenido = resp.content.decode('utf-8', errors='replace')
+        self.assertNotIn('{#', contenido, f"'{{#' visible en {url_name} -- un comentario Django no se está parseando como tal.")
+        self.assertNotIn('#}', contenido, f"'#}}' visible en {url_name} -- un comentario Django no se está parseando como tal.")
+
+    def test_dashboard_sin_comentarios_filtrados(self):
+        self._assert_sin_comentarios_filtrados('dashboard')
+
+    def test_planes_sin_comentarios_filtrados(self):
+        self._assert_sin_comentarios_filtrados('planes')
+
+    def test_cursos_list_sin_comentarios_filtrados(self):
+        self._assert_sin_comentarios_filtrados('cursos_list')
+
+    def test_biblioteca_list_sin_comentarios_filtrados(self):
+        self._assert_sin_comentarios_filtrados('biblioteca_list')
+
+    def test_midi_trainer_hub_sin_comentarios_filtrados(self):
+        self._assert_sin_comentarios_filtrados('midi_trainer_hub')
+
+    def test_checkout_retorno_sin_comentarios_filtrados(self):
+        """El segundo caso real encontrado en esta etapa -- cubierto explícitamente,
+        no solo por la cobertura genérica de arriba."""
+        self._assert_sin_comentarios_filtrados('checkout_retorno')

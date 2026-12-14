@@ -508,10 +508,6 @@ msgid "Dispositivos MIDI"
 msgstr "MIDI devices"
 
 #: .\templates\base.html:551
-msgid "Geolocalización de IP por DB-IP"
-msgstr "IP Geolocation by DB-IP"
-
-#: .\templates\base.html:551
 msgid "Explicación Teórica"
 msgstr "Theory Explanation"
 
@@ -3149,13 +3145,159 @@ msgstr ""
 "(%(nombre_min)s to %(nombre_max)s), dropping to %(nota)s in measure "
 "%(compas)s."
 
-#: .\templates\pagos\planes.html:65
+#: .\pagos\views.py:178
 msgid ""
 "Aviso solo para staff: la detección automática de país está inactiva. "
 "Todas las visitas ven el precio en dólares por ahora."
 msgstr ""
 "Staff-only notice: automatic country detection is inactive. All visitors "
 "see the price in dollars for now."
+
+#: .\pagos\views.py:172
+msgid ""
+"Aviso solo para staff: la detección automática de país está configurada "
+"pero no funciona (falta instalar un componente en el servidor). Todas las "
+"visitas ven el precio en dólares por ahora."
+msgstr ""
+"Staff-only notice: automatic country detection is configured but not "
+"working (a server-side component failed to install). All visitors see "
+"the price in dollars for now."
+
+#: .\pagos\views.py:158
+msgid "Tarjeta de crédito o cuenta de MercadoPago"
+msgstr "Credit card or MercadoPago account"
+
+#: .\pagos\views.py:158
+msgid "Cuenta de PayPal"
+msgstr "PayPal account"
+
+#: .\templates\pagos\planes.html:3 .\templates\pagos\planes.html:46
+msgid "Planes"
+msgstr "Plans"
+
+#: .\templates\pagos\planes.html:47
+msgid "Elegí tu plan"
+msgstr "Choose your plan"
+
+#: .\templates\pagos\planes.html:49
+msgid ""
+"Básico te deja comprar los cursos que te interesan por separado. Pro "
+"incluye todos los cursos. Algunos ejercicios y temas son gratis, tengas "
+"plan o no."
+msgstr ""
+"Básico lets you buy the courses you're interested in separately. Pro "
+"includes every course. Some exercises and topics are free either way."
+
+#: .\templates\pagos\planes.html:78
+msgid "/ mes"
+msgstr "/ month"
+
+#: .\templates\pagos\planes.html:84
+msgid "Acceso a todos los cursos"
+msgstr "Access to every course"
+
+#: .\templates\pagos\planes.html:84
+msgid "Comprás cada curso por separado"
+msgstr "Buy each course separately"
+
+#: .\templates\pagos\planes.html:96
+msgid "Tu plan actual"
+msgstr "Your current plan"
+
+#: .\templates\pagos\planes.html:97
+#, python-format
+msgid "Vence el %(fecha)s"
+msgstr "Expires on %(fecha)s"
+
+#: .\templates\pagos\planes.html:102
+msgid "Para cambiar de plan, escribinos a"
+msgstr "To change your plan, write to us at"
+
+#: .\templates\pagos\planes.html:104
+msgid "Para cambiar de plan, escribinos."
+msgstr "To change your plan, write to us."
+
+#: .\templates\pagos\planes.html:108
+msgid "Elegir"
+msgstr "Choose"
+
+#: .\templates\pagos\planes.html:110
+msgid "Próximamente"
+msgstr "Coming soon"
+
+#: .\templates\pagos\planes.html:117
+msgid "Todavía no hay planes disponibles."
+msgstr "No plans available yet."
+
+#: .\templates\pagos\planes.html:121
+msgid ""
+"Si cancelás, tu acceso sigue activo hasta que termine el período que ya "
+"pagaste. Si falla un cobro, el acceso se corta."
+msgstr ""
+"If you cancel, your access stays active until the period you already "
+"paid for ends. If a payment fails, access is cut off."
+
+#: .\templates\pagos\planes.html:126
+msgid "¿Qué pasa si cancelo mi suscripción?"
+msgstr "What happens if I cancel my subscription?"
+
+#: .\templates\pagos\planes.html:127
+msgid ""
+"Seguís teniendo acceso hasta el final del período que ya pagaste. No se "
+"te cobra de nuevo después de cancelar."
+msgstr ""
+"You keep access until the end of the period you already paid for. You "
+"won't be charged again after cancelling."
+
+#: .\templates\pagos\planes.html:130
+msgid "¿Qué pasa si falla un cobro?"
+msgstr "What happens if a payment fails?"
+
+#: .\templates\pagos\planes.html:131
+msgid ""
+"El acceso se corta. Un pago fallido nunca extiende ni acorta un período "
+"ya pagado, solo impide que se renueve."
+msgstr ""
+"Access is cut off. A failed payment never extends or shortens a period "
+"you already paid for -- it only stops it from renewing."
+
+#: .\templates\pagos\planes.html:134
+msgid "¿En qué moneda se cobra?"
+msgstr "What currency am I charged in?"
+
+#: .\templates\pagos\planes.html:135
+msgid ""
+"En pesos argentinos con MercadoPago si estás en Argentina, o en dólares "
+"con PayPal si estás en cualquier otro país -- se detecta automáticamente, "
+"no hace falta elegirlo."
+msgstr ""
+"In Argentine pesos with MercadoPago if you're in Argentina, or in US "
+"dollars with PayPal anywhere else -- detected automatically, there's "
+"nothing to choose."
+
+#: .\templates\pagos\planes.html:138
+msgid "¿Puedo comprar un solo curso en vez de suscribirme?"
+msgstr "Can I buy a single course instead of subscribing?"
+
+#: .\templates\pagos\planes.html:139
+msgid ""
+"Sí -- entrá al curso que te interesa y comprálo por separado, sin "
+"necesidad de ningún plan."
+msgstr ""
+"Yes -- open the course you're interested in and buy it separately, no "
+"plan needed."
+
+#: .\templates\pagos\planes.html:144
+msgid "Términos y condiciones (Próximamente)"
+msgstr "Terms and conditions (Coming soon)"
+
+#: .\templates\pagos\planes.html:144
+msgid "Política de cancelación (Próximamente)"
+msgstr "Cancellation policy (Coming soon)"
+
+#: .\templates\pagos\planes.html:147
+msgid "¿Preferís comprar un curso suelto? Mirá Cursos"
+msgstr "Prefer to buy a single course? Check out Courses"
 
 #~ msgid "Proyectos"
 #~ msgstr "Projects"

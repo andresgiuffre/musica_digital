@@ -56,14 +56,15 @@
     vista) ya refleja la moneda resuelta para este pedido.
     {% endcomment %}
 
-    {% if mostrar_aviso_geoip_inactivo %}
+    {% if aviso_geoip_staff %}
     {% comment %}
-    Solo-staff (ver pagos/views.py:planes) -- nunca técnico: no menciona GeoIP, .mmdb,
-    GEOIP_DB_PATH ni DB-IP, para que sirva igual si en el futuro cambia el mecanismo.
+    Solo-staff (ver pagos/views.py:planes) -- el texto ya viene traducido desde la vista
+    (gettext, dos variantes según la causa -- "nunca configurado" vs. "configurado pero
+    el paquete no se instaló bien"), por eso se imprime tal cual sin {% trans %} acá.
+    Nunca menciona GeoIP, .mmdb, GEOIP_DB_PATH ni DB-IP, para que sirva igual si en el
+    futuro cambia el mecanismo.
     {% endcomment %}
-    <p class="planes-gab__aviso-staff">
-        {% trans "Aviso solo para staff: la detección automática de país está inactiva. Todas las visitas ven el precio en dólares por ahora." %}
-    </p>
+    <p class="planes-gab__aviso-staff">{{ aviso_geoip_staff }}</p>
     {% endif %}
 
     {% if planes_data %}

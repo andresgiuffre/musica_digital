@@ -24,11 +24,20 @@ class Command(BaseCommand):
         info = geoip_info()
 
         if not info['activo']:
-            self.stderr.write(self.style.ERROR(
-                f"GeoIP INACTIVO -- GEOIP_DB_PATH={info['ruta'] or '(sin definir)'} no "
-                "apunta a un archivo que exista. Mientras tanto, todos los visitantes se "
-                "resuelven a USD/PayPal (comportamiento seguro, no un error)."
-            ))
+            if info['archivo_existe'] and not info['paquete_disponible']:
+                self.stderr.write(self.style.ERROR(
+                    f"GeoIP INACTIVO -- el archivo ({info['ruta']}) existe, pero el paquete "
+                    "geoip2 no se puede importar (ver requirements.txt: se instala con "
+                    "--no-deps en producción). Revisá la instalación. Mientras tanto, todos "
+                    "los visitantes se resuelven a USD/PayPal (comportamiento seguro, no un "
+                    "error de acceso)."
+                ))
+            else:
+                self.stderr.write(self.style.ERROR(
+                    f"GeoIP INACTIVO -- GEOIP_DB_PATH={info['ruta'] or '(sin definir)'} no "
+                    "apunta a un archivo que exista. Mientras tanto, todos los visitantes se "
+                    "resuelven a USD/PayPal (comportamiento seguro, no un error)."
+                ))
             raise SystemExit(1)
 
         self.stdout.write(f"Base GeoIP activa: {info['ruta']} (descargada hace {info['edad_dias']} día(s)).")

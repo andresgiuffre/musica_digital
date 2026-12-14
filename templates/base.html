@@ -543,12 +543,17 @@
         <span>Tecnología Musical · {% trans "herramienta de estudio para músicos" %}</span>
         <span>{% trans "Ayuda" %} · {% trans "Atajos de teclado" %} · {% trans "Dispositivos MIDI" %}</span>
         {% if geoip_activo %}
-        {# Atribución exigida por la licencia CC BY 4.0 de la base "IP to Country Lite" de
-           DB-IP (ver pagos/geo.py y CLAUDE.md) -- condicionada a geoip_activo (context
-           processor pagos/context_processors.py) porque la obligación de atribuir nace de
-           usar sus datos, no de simplemente tener el código escrito; mientras la base no
-           esté configurada, este link no se muestra. #}
-        <span class="footer-gab__atribucion-geoip"><a href="https://db-ip.com" target="_blank" rel="noopener">{% trans "Geolocalización de IP por DB-IP" %}</a></span>
+        {% comment %}
+        Atribución exigida por la licencia CC BY 4.0 de la base "IP to Country Lite" de
+        DB-IP (ver pagos/geo.py y CLAUDE.md) -- condicionada a geoip_activo (context
+        processor pagos/context_processors.py) porque la obligación de atribuir nace de
+        usar sus datos, no de simplemente tener el código escrito; mientras la base no
+        esté configurada, este link no se muestra. El fragmento es el que exige DB-IP
+        tal cual (https://db-ip.com/db/lite.php) -- a propósito sin pasar por trans: una
+        atribución exigida por una licencia no es un texto de la interfaz para traducir,
+        es la constancia literal que la licencia pide mostrar.
+        {% endcomment %}
+        <span class="footer-gab__atribucion-geoip"><a href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a></span>
         {% endif %}
     </footer>
 

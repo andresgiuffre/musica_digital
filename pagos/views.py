@@ -157,6 +157,29 @@ def planes(request):
     #     "cuenta de PayPal", no "tarjeta o PayPal".
     medio_pago_texto = _trad("Tarjeta de crédito o cuenta de MercadoPago") if moneda == 'ARS' else _trad("Cuenta de PayPal")
 
+    # Staff-only: aviso de que la detección automática de país no está funcionando, para
+    # que no haga falta ir a mirar el servidor para notarlo. NUNCA se le muestra a un
+    # usuario común -- para cualquiera sin acceso real de pago, el resultado siempre es
+    # el mismo default seguro (USD/PayPal) funcione o no la detección, nada roto que
+    # justifique mostrarle un aviso técnico. Dos causas distintas, dos textos distintos
+    # -- "nunca se configuró nada" y "se configuró pero el paquete no se instaló bien en
+    # el servidor" tienen remedios diferentes, y la segunda antes pasaba casi
+    # desapercibida (geoip_info() no la distinguía de "inactivo" sin más).
+    aviso_geoip_staff = None
+    if request.user.is_staff:
+        info_geoip = geoip_info()
+        if info_geoip['archivo_existe'] and not info_geoip['paquete_disponible']:
+            aviso_geoip_staff = _trad(
+                "Aviso solo para staff: la detección automática de país está configurada "
+                "pero no funciona (falta instalar un componente en el servidor). Todas las "
+                "visitas ven el precio en dólares por ahora."
+            )
+        elif not info_geoip['activo']:
+            aviso_geoip_staff = _trad(
+                "Aviso solo para staff: la detección automática de país está inactiva. "
+                "Todas las visitas ven el precio en dólares por ahora."
+            )
+
     planes_data = []
     for plan in Plan.objects.filter(activo=True).order_by('precio_ars'):
         precio = plan.precio_ars if moneda == 'ARS' else plan.precio_usd
@@ -183,12 +206,7 @@ def planes(request):
         'suscripcion': suscripcion,
         'email_contacto': settings.PAGOS_EMAIL_CONTACTO,
         'medio_pago_texto': medio_pago_texto,
-        # Staff-only: aviso de que la detección automática de país está inactiva, para
-        # que no haga falta ir a mirar el servidor para notarlo. NUNCA se le muestra a
-        # un usuario común -- para cualquiera sin acceso real de pago, se detecta así o
-        # no, el resultado siempre es el mismo default seguro (USD/PayPal), nada roto
-        # que justifique mostrarle un aviso técnico.
-        'mostrar_aviso_geoip_inactivo': request.user.is_staff and not geoip_info()['activo'],
+        'aviso_geoip_staff': aviso_geoip_staff,
     })
 
 
