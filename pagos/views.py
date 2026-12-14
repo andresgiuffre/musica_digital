@@ -4,7 +4,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
 from .access import suscripcion_vigente, tiene_acceso
-from .geo import resolver_region
+from .geo import geoip_info, resolver_region
 from .models import Plan
 from .providers import (
     PagosNoConfiguradoError,
@@ -183,6 +183,12 @@ def planes(request):
         'suscripcion': suscripcion,
         'email_contacto': settings.PAGOS_EMAIL_CONTACTO,
         'medio_pago_texto': medio_pago_texto,
+        # Staff-only: aviso de que la detección automática de país está inactiva, para
+        # que no haga falta ir a mirar el servidor para notarlo. NUNCA se le muestra a
+        # un usuario común -- para cualquiera sin acceso real de pago, se detecta así o
+        # no, el resultado siempre es el mismo default seguro (USD/PayPal), nada roto
+        # que justifique mostrarle un aviso técnico.
+        'mostrar_aviso_geoip_inactivo': request.user.is_staff and not geoip_info()['activo'],
     })
 
 

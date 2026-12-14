@@ -762,6 +762,10 @@ body.gabinete .card { border-color: var(--line); box-shadow: none; }
     font-family: var(--font-body);
     margin-top: auto;
 }
+/* --primary ya está escopeado en .footer-gab mismo (ver el bloque de tokens de chrome
+   arriba) -- este link (atribución a DB-IP, ver templates/base.html) lo hereda sin
+   necesitar body.gabinete, igual que el resto del footer. */
+.footer-gab a { color: var(--primary); }
 
 @media (max-width: 860px) {
     .navbar-gab__links { display: none; }

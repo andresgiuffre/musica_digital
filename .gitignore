@@ -13,6 +13,11 @@ env/
 db.sqlite3
 *.sqlite3-journal
 
+# Base GeoIP (DB-IP Lite, .mmdb) -- se descarga aparte cada mes, nunca se commitea
+# (mismo patrón que SCORE_FILE_ENCRYPTION_KEY). Ver CLAUDE.md, sección GeoIP.
+*.mmdb
+*.mmdb.gz
+
 # Django static & media
 staticfiles/
 media/

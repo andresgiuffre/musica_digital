@@ -1,3 +1,6 @@
+import os
+import tempfile
+import time
 from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser, User
@@ -5,7 +8,7 @@ from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 
 from pagos.access import suscripcion_vigente, tema_es_accesible, tiene_acceso
-from pagos.geo import _obtener_ip_cliente, resolver_region
+from pagos.geo import GEOIP_DIAS_AVISO_DESACTUALIZADO, _obtener_ip_cliente, _pais_desde_ip, geoip_info, resolver_region
 from pagos.models import CompraIndividual, Suscripcion
 from pagos.providers import _referencia, parsear_referencia
 from pagos.webhooks import _aplicar_evento_mercadopago, _aplicar_evento_paypal, _resolver_curso_codigo
@@ -303,6 +306,7 @@ class PlanesPaginaTests(TestCase):
     def setUpTestData(cls):
         from pagos.models import Plan
         cls.user = User.objects.create_user(username='planes_pagina_test', password='x')
+        cls.staff = User.objects.create_user(username='planes_pagina_staff', password='x', is_staff=True)
         cls.plan_basico = Plan.objects.create(
             codigo='basico-planes-test', nombre='Básico', precio_ars=1000, precio_usd=5,
             incluye_todos_los_cursos=False,
@@ -463,6 +467,38 @@ class PlanesPaginaTests(TestCase):
         self.assertEqual(list(resp.context['planes_data']), [])
         self.assertContains(resp, 'Todavía no hay planes disponibles.')
 
+    # --- Aviso staff de detección GeoIP inactiva (point 4 del pedido de GeoIP) ---
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_staff_ve_aviso_si_geoip_esta_inactivo(self):
+        """GEOIP_DB_PATH no está configurada en este entorno de test -- geoip_info()
+        ya devuelve 'activo': False sin necesidad de mockear nada."""
+        self.client.force_login(self.staff)
+        resp = self._get(region='AR')
+        self.assertTrue(resp.context['mostrar_aviso_geoip_inactivo'])
+        self.assertContains(resp, 'Aviso solo para staff')
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_usuario_comun_nunca_ve_el_aviso_este_activo_o_no(self):
+        """El aviso es exclusivamente para staff -- un usuario común jamás lo ve, sin
+        importar el estado real de la detección."""
+        resp = self._get(region='AR')
+        self.assertFalse(resp.context['mostrar_aviso_geoip_inactivo'])
+        self.assertNotContains(resp, 'Aviso solo para staff')
+
+        with patch('pagos.views.geoip_info', return_value={'activo': True, 'ruta': '/x.mmdb', 'edad_dias': 1, 'desactualizado': False}):
+            resp = self._get(region='AR')
+        self.assertFalse(resp.context['mostrar_aviso_geoip_inactivo'])
+        self.assertNotContains(resp, 'Aviso solo para staff')
+
+    @override_settings(PAGOS_VENTAS_HABILITADAS=True)
+    def test_staff_no_ve_el_aviso_si_geoip_esta_activo(self):
+        self.client.force_login(self.staff)
+        with patch('pagos.views.geoip_info', return_value={'activo': True, 'ruta': '/x.mmdb', 'edad_dias': 1, 'desactualizado': False}):
+            resp = self._get(region='AR')
+        self.assertFalse(resp.context['mostrar_aviso_geoip_inactivo'])
+        self.assertNotContains(resp, 'Aviso solo para staff')
+
 
 class ObtenerIpClienteTests(TestCase):
     """
@@ -605,6 +641,179 @@ class ResolverRegionPaisTests(TestCase):
     def test_pais_no_determinable_resuelve_a_paypal(self):
         with patch('pagos.geo._pais_desde_ip', return_value=None):
             self.assertEqual(resolver_region(self._request()), ('OTHER', 'USD', 'paypal', None))
+
+
+class AtribucionGeoipFooterTests(TestCase):
+    """
+    templates/base.html -- el link de atribución a DB-IP en el footer global (exigido
+    por la licencia CC BY 4.0 de "IP to Country Lite", ver CLAUDE.md) solo debe aparecer
+    cuando la base está realmente en uso (geoip_activo, pagos/context_processors.py) --
+    nunca "porque el código ya lo sabe hacer" mientras no haya ningún dato de DB-IP
+    siendo usado de verdad.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(username='atribucion_geoip_test', password='x')
+
+    def setUp(self):
+        self.client.force_login(self.user)
+
+    def test_sin_geoip_db_path_no_muestra_atribucion(self):
+        resp = self.client.get(reverse('dashboard'))
+        self.assertNotContains(resp, 'db-ip.com')
+
+    def test_con_geoip_activo_muestra_atribucion(self):
+        with patch('pagos.context_processors.geoip_info', return_value={'activo': True, 'ruta': '/x.mmdb', 'edad_dias': 1, 'desactualizado': False}):
+            resp = self.client.get(reverse('dashboard'))
+        self.assertContains(resp, 'db-ip.com')
+
+
+class GeoipInfoTests(TestCase):
+    """
+    pagos/geo.py:geoip_info() -- el único lugar que decide si la base GeoIP está
+    "activa" (GEOIP_DB_PATH apunta a un archivo que existe), consumido por el comando
+    probar_geoip, el footer de atribución a DB-IP y el aviso staff de la página de
+    planes. Comportamiento seguro (point 3 del pedido original): base ausente -> 'activo'
+    False siempre, nunca una excepción, sea cual sea la causa (variable sin definir,
+    variable apuntando a un archivo que no existe).
+    """
+
+    def test_sin_geoip_db_path_definida(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('GEOIP_DB_PATH', None)
+            info = geoip_info()
+        self.assertEqual(info, {'activo': False, 'ruta': None, 'edad_dias': None, 'desactualizado': False})
+
+    def test_geoip_db_path_apunta_a_archivo_inexistente(self):
+        ruta_falsa = os.path.join(tempfile.gettempdir(), 'dbip-country-lite-que-no-existe.mmdb')
+        self.assertFalse(os.path.isfile(ruta_falsa))
+        with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta_falsa}):
+            info = geoip_info()
+        self.assertFalse(info['activo'])
+        self.assertEqual(info['ruta'], ruta_falsa)
+
+    def test_archivo_existente_y_reciente_no_esta_desactualizado(self):
+        with tempfile.NamedTemporaryFile(suffix='.mmdb', delete=False) as f:
+            ruta = f.name
+        try:
+            with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta}):
+                info = geoip_info()
+            self.assertTrue(info['activo'])
+            self.assertEqual(info['ruta'], ruta)
+            self.assertEqual(info['edad_dias'], 0)
+            self.assertFalse(info['desactualizado'])
+        finally:
+            os.remove(ruta)
+
+    def test_archivo_viejo_queda_marcado_desactualizado(self):
+        with tempfile.NamedTemporaryFile(suffix='.mmdb', delete=False) as f:
+            ruta = f.name
+        try:
+            hace_70_dias = time.time() - 70 * 86400
+            os.utime(ruta, (hace_70_dias, hace_70_dias))
+            with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta}):
+                info = geoip_info()
+            self.assertTrue(info['activo'])
+            self.assertGreater(info['edad_dias'], GEOIP_DIAS_AVISO_DESACTUALIZADO)
+            self.assertTrue(info['desactualizado'])
+        finally:
+            os.remove(ruta)
+
+
+class PaisDesdeIpTests(TestCase):
+    """
+    pagos/geo.py:_pais_desde_ip() -- comportamiento seguro de punta a punta (point 3 del
+    pedido original): tanto "base ausente" como "IP no resuelta dentro de una base
+    activa" devuelven None, nunca una excepción -- son dos causas distintas del mismo
+    resultado, probadas por separado para no asumir que una cubre a la otra. La base real
+    (DB-IP Lite) no existe en este entorno de test, así que el caso "activa" se prueba
+    mockeando geoip2.database.Reader directamente, no con un .mmdb real.
+    """
+
+    def test_sin_base_configurada_devuelve_none(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('GEOIP_DB_PATH', None)
+            self.assertIsNone(_pais_desde_ip('200.1.2.3'))
+
+    def test_base_activa_pero_ip_no_encontrada_devuelve_none(self):
+        import geoip2.errors
+
+        with tempfile.NamedTemporaryFile(suffix='.mmdb', delete=False) as f:
+            ruta = f.name
+        try:
+            with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta}):
+                with patch('geoip2.database.Reader') as mock_reader_cls:
+                    mock_reader = mock_reader_cls.return_value.__enter__.return_value
+                    mock_reader.country.side_effect = geoip2.errors.AddressNotFoundError("no encontrada")
+                    self.assertIsNone(_pais_desde_ip('127.0.0.1'))
+        finally:
+            os.remove(ruta)
+
+    def test_base_activa_y_pais_encontrado(self):
+        with tempfile.NamedTemporaryFile(suffix='.mmdb', delete=False) as f:
+            ruta = f.name
+        try:
+            with patch.dict(os.environ, {'GEOIP_DB_PATH': ruta}):
+                with patch('geoip2.database.Reader') as mock_reader_cls:
+                    mock_reader = mock_reader_cls.return_value.__enter__.return_value
+                    mock_reader.country.return_value.country.iso_code = 'AR'
+                    self.assertEqual(_pais_desde_ip('200.1.2.3'), 'AR')
+        finally:
+            os.remove(ruta)
+
+
+class ProbarGeoipCommandTests(TestCase):
+    """
+    python manage.py probar_geoip <ip> -- diagnóstico de consola para la base GeoIP
+    (point 2 del pedido de GeoIP). Sale con código de salida distinto de cero cuando la
+    base está inactiva o vieja, cero en el caso sano.
+    """
+
+    def _run(self, ip='200.1.2.3'):
+        from io import StringIO
+        from django.core.management import call_command
+        salida = StringIO()
+        try:
+            call_command('probar_geoip', ip, stdout=salida, stderr=salida)
+            codigo = 0
+        except SystemExit as e:
+            codigo = e.code
+        return codigo, salida.getvalue()
+
+    def test_base_inactiva_sale_con_error(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('GEOIP_DB_PATH', None)
+            codigo, salida = self._run()
+        self.assertNotEqual(codigo, 0)
+        self.assertIn('INACTIVO', salida)
+
+    def test_base_activa_y_reciente_sale_sin_error(self):
+        with patch('pagos.management.commands.probar_geoip.geoip_info', return_value={
+            'activo': True, 'ruta': '/x.mmdb', 'edad_dias': 1, 'desactualizado': False,
+        }):
+            with patch('pagos.management.commands.probar_geoip._pais_desde_ip', return_value='AR'):
+                codigo, salida = self._run()
+        self.assertEqual(codigo, 0)
+        self.assertIn('AR', salida)
+
+    def test_base_vieja_avisa_y_sale_con_error(self):
+        with patch('pagos.management.commands.probar_geoip.geoip_info', return_value={
+            'activo': True, 'ruta': '/x.mmdb', 'edad_dias': 90, 'desactualizado': True,
+        }):
+            with patch('pagos.management.commands.probar_geoip._pais_desde_ip', return_value='AR'):
+                codigo, salida = self._run()
+        self.assertNotEqual(codigo, 0)
+        self.assertIn('AVISO', salida)
+
+    def test_ip_no_resuelta_se_informa_sin_romper(self):
+        with patch('pagos.management.commands.probar_geoip.geoip_info', return_value={
+            'activo': True, 'ruta': '/x.mmdb', 'edad_dias': 1, 'desactualizado': False,
+        }):
+            with patch('pagos.management.commands.probar_geoip._pais_desde_ip', return_value=None):
+                codigo, salida = self._run()
+        self.assertEqual(codigo, 0)
+        self.assertIn('no se pudo resolver', salida)
 
 
 class ProvidersReferenciaTests(TestCase):

@@ -542,6 +542,14 @@
     <footer class="footer-gab">
         <span>Tecnología Musical · {% trans "herramienta de estudio para músicos" %}</span>
         <span>{% trans "Ayuda" %} · {% trans "Atajos de teclado" %} · {% trans "Dispositivos MIDI" %}</span>
+        {% if geoip_activo %}
+        {# Atribución exigida por la licencia CC BY 4.0 de la base "IP to Country Lite" de
+           DB-IP (ver pagos/geo.py y CLAUDE.md) -- condicionada a geoip_activo (context
+           processor pagos/context_processors.py) porque la obligación de atribuir nace de
+           usar sus datos, no de simplemente tener el código escrito; mientras la base no
+           esté configurada, este link no se muestra. #}
+        <span class="footer-gab__atribucion-geoip"><a href="https://db-ip.com" target="_blank" rel="noopener">{% trans "Geolocalización de IP por DB-IP" %}</a></span>
+        {% endif %}
     </footer>
 
     <!-- Theory Modal -->

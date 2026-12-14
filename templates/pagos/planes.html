@@ -30,6 +30,7 @@
     .planes-gab__legal { text-align: center; font-size: 0.75rem; color: var(--ink-soft); margin-bottom: 0.5rem; }
     .planes-gab__cruzado { text-align: center; font-size: 0.875rem; }
     .planes-gab__vacio { text-align: center; padding: 3rem 1rem; color: var(--ink-soft); }
+    .planes-gab__aviso-staff { max-width: 40rem; margin: 0 auto 1.5rem; padding: 0.75rem 1rem; border: 1px dashed var(--line); border-radius: var(--radius); font-size: 0.8125rem; color: var(--ink-soft); text-align: center; }
 </style>
 {% endblock %}
 
@@ -54,6 +55,16 @@
     puede elegirlo acá. La leyenda del medio de pago (medio_pago_texto, calculada en la
     vista) ya refleja la moneda resuelta para este pedido.
     {% endcomment %}
+
+    {% if mostrar_aviso_geoip_inactivo %}
+    {% comment %}
+    Solo-staff (ver pagos/views.py:planes) -- nunca técnico: no menciona GeoIP, .mmdb,
+    GEOIP_DB_PATH ni DB-IP, para que sirva igual si en el futuro cambia el mecanismo.
+    {% endcomment %}
+    <p class="planes-gab__aviso-staff">
+        {% trans "Aviso solo para staff: la detección automática de país está inactiva. Todas las visitas ven el precio en dólares por ahora." %}
+    </p>
+    {% endif %}
 
     {% if planes_data %}
     <div class="planes-gab__grid">

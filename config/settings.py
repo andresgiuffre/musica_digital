@@ -124,6 +124,10 @@ _TEMPLATE_OPTIONS = {
         # Expone LANGUAGE_CODE/LANGUAGES en todos los templates sin
         # necesitar {% get_current_language %} en cada uno.
         'django.template.context_processors.i18n',
+        # Expone geoip_activo (ver pagos/context_processors.py) para la atribución a
+        # DB-IP en el footer global -- solo visible cuando la base GeoIP está
+        # efectivamente en uso, como exige su licencia CC BY 4.0.
+        'pagos.context_processors.atribucion_geoip',
     ],
 }
 if DEBUG:

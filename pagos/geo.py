@@ -1,21 +1,66 @@
 import os
+import time
 import logging
 
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-# Ver plan de la sesión que introdujo esto para la justificación completa: GeoLite2
-# offline (.mmdb local + paquete geoip2), no una API de lookup en vivo -- evita depender
-# de salida a internet en el hosting (PythonAnywhere restringe esto en tiers bajos) y no
-# agrega latencia/dependencia externa en la página de checkout. El archivo .mmdb vive
-# FUERA del repo (mismo patrón que SCORE_FILE_ENCRYPTION_KEY: se genera/descarga una vez,
-# nunca se commitea), la ruta se lee de GEOIP_DB_PATH. Si falta el archivo, o el lookup
-# falla por cualquier motivo (IP privada/local en dev, IP malformada, archivo corrupto),
-# resolver_region() cae directo al default genérico sin crashear.
+# Ver plan de la sesión que introdujo esto para la justificación completa: resolución de
+# país offline (.mmdb local + paquete geoip2), no una API de lookup en vivo -- evita
+# depender de salida a internet en el hosting (PythonAnywhere restringe esto en tiers
+# bajos) y no agrega latencia/dependencia externa en la página de checkout. El archivo
+# .mmdb vive FUERA del repo (mismo patrón que SCORE_FILE_ENCRYPTION_KEY: se genera/
+# descarga una vez, nunca se commitea), la ruta se lee de GEOIP_DB_PATH. Si falta el
+# archivo, o el lookup falla por cualquier motivo (IP privada/local en dev, IP malformada,
+# archivo corrupto), resolver_region() cae directo al default genérico sin crashear.
+#
+# Proveedor de la base: "IP to Country Lite" de DB-IP (https://db-ip.com/db/lite.php),
+# NO MaxMind GeoLite2 -- GeoLite2 nunca se llegó a configurar en producción (requiere
+# cuenta + clave de licencia; se descartó por eso), y DB-IP Lite se descarga sin cuenta.
+# El archivo .mmdb de DB-IP usa el mismo "record layout" que GeoLite2 (confirmado en la
+# documentación del proyecto que empaqueta esta misma base: "software written for
+# GeoLite2 files can read them without changes"), así que el código de este módulo
+# (geoip2.database.Reader + reader.country(ip).country.iso_code) no cambia -- es
+# agnóstico de qué proveedor generó el .mmdb, siempre que respete ese layout. Ver
+# CLAUDE.md para la URL de descarga exacta, la licencia (CC BY 4.0, exige atribución --
+# ver el footer del sitio) y cómo ubicar el archivo en PythonAnywhere.
 _DB_PATH_ENV = 'GEOIP_DB_PATH'
 
+# Umbral para el aviso de "base vieja" en el management command probar_geoip -- DB-IP
+# Lite se actualiza mensualmente; 60 días da un margen de un mes completo antes de avisar,
+# sin generar ruido por una descarga que todavía está al día.
+GEOIP_DIAS_AVISO_DESACTUALIZADO = 60
+
 PAISES_ARS = {'AR'}
+
+
+def geoip_info():
+    """
+    Estado actual de la base GeoIP configurada vía GEOIP_DB_PATH -- NUNCA lanza, es
+    puramente informativo. Usado por el management command probar_geoip (diagnóstico de
+    consola) y por pagos/views.py:planes() (aviso SOLO para staff de que la detección
+    automática de país está inactiva -- ver ahí por qué nunca se le muestra esto a un
+    usuario común).
+
+    Devuelve siempre las 4 claves, aunque la base no esté configurada:
+      - 'activo': bool -- True si GEOIP_DB_PATH apunta a un archivo que existe.
+      - 'ruta': el valor de GEOIP_DB_PATH tal cual (puede ser None si ni siquiera está
+        definida la variable de entorno).
+      - 'edad_dias': antigüedad del archivo en días (mtime), o None si 'activo' es False.
+      - 'desactualizado': True si 'edad_dias' supera GEOIP_DIAS_AVISO_DESACTUALIZADO.
+    """
+    db_path = os.environ.get(_DB_PATH_ENV)
+    if not db_path or not os.path.isfile(db_path):
+        return {'activo': False, 'ruta': db_path or None, 'edad_dias': None, 'desactualizado': False}
+
+    edad_dias = int((time.time() - os.path.getmtime(db_path)) / 86400)
+    return {
+        'activo': True,
+        'ruta': db_path,
+        'edad_dias': edad_dias,
+        'desactualizado': edad_dias > GEOIP_DIAS_AVISO_DESACTUALIZADO,
+    }
 
 
 def _obtener_ip_cliente(request):
@@ -73,9 +118,10 @@ def _override_de_region_permitido(request):
 
 
 def _pais_desde_ip(ip):
-    db_path = os.environ.get(_DB_PATH_ENV)
-    if not db_path or not os.path.isfile(db_path):
+    info = geoip_info()
+    if not info['activo']:
         return None
+    db_path = info['ruta']
     try:
         import geoip2.database
         import geoip2.errors

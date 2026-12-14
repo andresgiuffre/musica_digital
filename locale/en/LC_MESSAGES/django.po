@@ -508,6 +508,10 @@ msgid "Dispositivos MIDI"
 msgstr "MIDI devices"
 
 #: .\templates\base.html:551
+msgid "Geolocalización de IP por DB-IP"
+msgstr "IP Geolocation by DB-IP"
+
+#: .\templates\base.html:551
 msgid "Explicación Teórica"
 msgstr "Theory Explanation"
 
@@ -3144,6 +3148,14 @@ msgstr ""
 "Attention: %(instrumento)s comes close to the comfortable low register "
 "(%(nombre_min)s to %(nombre_max)s), dropping to %(nota)s in measure "
 "%(compas)s."
+
+#: .\templates\pagos\planes.html:65
+msgid ""
+"Aviso solo para staff: la detección automática de país está inactiva. "
+"Todas las visitas ven el precio en dólares por ahora."
+msgstr ""
+"Staff-only notice: automatic country detection is inactive. All visitors "
+"see the price in dollars for now."
 
 #~ msgid "Proyectos"
 #~ msgstr "Projects"
