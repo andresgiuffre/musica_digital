@@ -1,17 +1,24 @@
+import json
 import os
 import tempfile
 import time
+from datetime import timedelta
 from unittest.mock import patch
 
+import requests
 from django.contrib.auth.models import AnonymousUser, User
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from pagos.access import suscripcion_vigente, tema_es_accesible, tiene_acceso
 from pagos.geo import GEOIP_DIAS_AVISO_DESACTUALIZADO, _obtener_ip_cliente, _pais_desde_ip, geoip_info, resolver_region
-from pagos.models import CompraIndividual, Suscripcion
-from pagos.providers import _referencia, parsear_referencia
-from pagos.webhooks import _aplicar_evento_mercadopago, _aplicar_evento_paypal, _resolver_curso_codigo
+from pagos.models import CompraIndividual, EventoPago, Plan, Suscripcion
+from pagos.providers import _referencia, consultar_con_reintento, parsear_referencia
+from pagos.webhooks import (
+    _aplicar_evento_mercadopago, _aplicar_evento_paypal, _resolver_curso_codigo,
+    sincronizar_suscripcion_mercadopago, sincronizar_suscripcion_paypal,
+)
 
 
 class AccesoSuperusuarioTests(TestCase):
@@ -1028,9 +1035,17 @@ class WebhookAuditoriaTests(TestCase):
         self.assertEqual(compra.region_cobro, 'OTHER')
 
     def test_paypal_subscription_activated_guarda_pais_y_region_en_suscripcion(self):
+        # BILLING.SUBSCRIPTION.ACTIVATED ahora delega a sincronizar_suscripcion_paypal()
+        # (ver el plan de renovaciones recurrentes), que hace su PROPIA consulta en vivo
+        # en vez de leer el 'resource' inline del webhook -- de ahí el mock acá, antes
+        # innecesario.
         referencia = _referencia(self.usuario.id, 'plan', self.plan.id, region_cobro='OTHER', pais_detectado='FR')
         resource = {'custom_id': referencia, 'id': 'sub_test_1'}
-        usuario, detalle = _aplicar_evento_paypal('BILLING.SUBSCRIPTION.ACTIVATED', resource)
+        with patch('pagos.webhooks.obtener_suscripcion_paypal', return_value={
+            'status': 'ACTIVE', 'custom_id': referencia,
+            'billing_info': {'next_billing_time': '2030-01-01T00:00:00Z'},
+        }):
+            usuario, detalle = _aplicar_evento_paypal('BILLING.SUBSCRIPTION.ACTIVATED', resource)
         self.assertEqual(usuario, self.usuario)
         sub = Suscripcion.objects.get(id_externo='sub_test_1')
         self.assertEqual(sub.pais_detectado, 'FR')
@@ -1144,3 +1159,452 @@ class MenuUsuarioMiPlanTests(TestCase):
         logueado -- mismo gating que 'Mi perfil'/'Salir', nada nuevo que agregar acá."""
         resp = self.client.get(reverse('login'))
         self.assertNotContains(resp, 'Mi plan')
+
+
+# ==============================================================================
+# Renovaciones recurrentes: sincronizar_suscripcion_mercadopago()/_paypal(),
+# subscription_authorized_payment / PAYMENT.SALE.COMPLETED / SUSPENDED / EXPIRED,
+# idempotencia especial de MercadoPago, fallo de red con reintento, y el comando
+# reconciliar_suscripciones. Ver "DISEÑO" en el plan de esta sesión para el porqué de
+# cada regla probada acá.
+# ==============================================================================
+
+def _suscripcion_base(usuario, plan, proveedor, id_externo, estado='activa', dias_desde_inicio=5, dias_hasta_fin=25):
+    ahora = timezone.now()
+    return Suscripcion.objects.create(
+        usuario=usuario, plan=plan, proveedor=proveedor, id_externo=id_externo, estado=estado,
+        moneda='ARS' if proveedor == 'mercadopago' else 'USD',
+        precio_pagado=plan.precio_ars if proveedor == 'mercadopago' else plan.precio_usd,
+        fecha_inicio=ahora - timedelta(days=dias_desde_inicio),
+        fecha_fin_periodo_actual=ahora + timedelta(days=dias_hasta_fin),
+    )
+
+
+class SincronizarSuscripcionMercadoPagoTests(TestCase):
+    """sincronizar_suscripcion_mercadopago() es la única función que escribe
+    estado/fecha_fin_periodo_actual a partir del estado real de una Preapproval -- la
+    usan tanto el webhook subscription_preapproval/subscription_authorized_payment como
+    el comando reconciliar_suscripciones."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = User.objects.create_user(username='sync_mp_test', password='x')
+        cls.plan = Plan.objects.create(codigo='plan-sync-mp', nombre='Plan', precio_ars=100, precio_usd=10)
+
+    def _referencia(self):
+        return _referencia(self.usuario.id, 'plan', self.plan.id, region_cobro='AR', pais_detectado='AR')
+
+    def test_crea_suscripcion_nueva_con_la_fecha_real_del_proveedor(self):
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': self._referencia(),
+            'next_payment_date': '2030-06-15T10:00:00.000-03:00',
+            'auto_recurring': {'transaction_amount': 100},
+        }):
+            usuario, detalle, hubo_cambio = sincronizar_suscripcion_mercadopago('preap_nueva')
+        self.assertEqual(usuario, self.usuario)
+        self.assertTrue(hubo_cambio)
+        sub = Suscripcion.objects.get(id_externo='preap_nueva')
+        self.assertEqual(sub.estado, 'activa')
+        self.assertEqual(sub.fecha_fin_periodo_actual.year, 2030)
+
+    def test_extiende_cuando_next_payment_date_es_mas_lejano(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_extiende', dias_hasta_fin=5)
+        fecha_mas_lejana = (timezone.now() + timedelta(days=35)).isoformat()
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': self._referencia(),
+            'next_payment_date': fecha_mas_lejana,
+        }):
+            usuario, detalle, hubo_cambio = sincronizar_suscripcion_mercadopago('preap_extiende')
+        self.assertTrue(hubo_cambio)
+        sub.refresh_from_db()
+        self.assertGreater(sub.fecha_fin_periodo_actual, timezone.now() + timedelta(days=30))
+
+    def test_nunca_achica_la_fecha_aunque_el_proveedor_informe_una_mas_vieja(self):
+        """Regla de oro del diseño: una lectura vieja/fuera de orden (ej. un webhook
+        reentregado tarde, cuya respuesta ya no refleja el estado más reciente) NUNCA
+        puede recortar fecha_fin_periodo_actual por debajo de lo que ya estaba guardado."""
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_no_achica', dias_hasta_fin=40)
+        fecha_mas_vieja = (timezone.now() + timedelta(days=3)).isoformat()
+        fecha_guardada_antes = sub.fecha_fin_periodo_actual
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': self._referencia(),
+            'next_payment_date': fecha_mas_vieja,
+        }):
+            usuario, detalle, hubo_cambio = sincronizar_suscripcion_mercadopago('preap_no_achica')
+        self.assertFalse(hubo_cambio)
+        sub.refresh_from_db()
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_guardada_antes)
+
+    def test_sin_next_payment_date_no_toca_la_fecha(self):
+        """Ej. tras cancelar: ya no hay 'próximo cobro' que informar -- la ausencia de
+        fecha nunca se interpreta como 'cortar ahora'."""
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_cancelada', estado='activa', dias_hasta_fin=20)
+        fecha_antes = sub.fecha_fin_periodo_actual
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'cancelled', 'external_reference': self._referencia(), 'next_payment_date': None,
+        }):
+            usuario, detalle, hubo_cambio = sincronizar_suscripcion_mercadopago('preap_cancelada')
+        self.assertTrue(hubo_cambio)  # el ESTADO sí cambia (activa -> cancelada)
+        sub.refresh_from_db()
+        self.assertEqual(sub.estado, 'cancelada')
+        self.assertIsNotNone(sub.cancelada_en)
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)
+
+    def test_guardar_false_no_escribe_en_la_base(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_dry_run', dias_hasta_fin=5)
+        estado_antes, fecha_antes = sub.estado, sub.fecha_fin_periodo_actual
+        fecha_mas_lejana = (timezone.now() + timedelta(days=40)).isoformat()
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': self._referencia(),
+            'next_payment_date': fecha_mas_lejana,
+        }):
+            usuario, detalle, hubo_cambio = sincronizar_suscripcion_mercadopago('preap_dry_run', guardar=False)
+        self.assertTrue(hubo_cambio)
+        self.assertIn('->', detalle)
+        sub.refresh_from_db()
+        self.assertEqual(sub.estado, estado_antes)
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)
+
+    def test_fuera_de_orden_una_respuesta_vieja_tras_una_nueva_no_recorta(self):
+        """Simula dos entregas de webhook fuera de orden: la más nueva (fecha lejana)
+        llega primero, la más vieja (fecha cercana) llega después -- el resultado final
+        tiene que reflejar siempre la fecha MÁS lejana vista hasta el momento."""
+        _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_fuera_de_orden', dias_hasta_fin=1)
+        fecha_lejana = (timezone.now() + timedelta(days=60)).isoformat()
+        fecha_cercana = (timezone.now() + timedelta(days=10)).isoformat()
+
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': self._referencia(), 'next_payment_date': fecha_lejana,
+        }):
+            sincronizar_suscripcion_mercadopago('preap_fuera_de_orden')
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': self._referencia(), 'next_payment_date': fecha_cercana,
+        }):
+            sincronizar_suscripcion_mercadopago('preap_fuera_de_orden')
+
+        sub = Suscripcion.objects.get(id_externo='preap_fuera_de_orden')
+        self.assertGreater(sub.fecha_fin_periodo_actual, timezone.now() + timedelta(days=50))
+
+
+class SincronizarSuscripcionPaypalTests(TestCase):
+    """Mismas reglas que SincronizarSuscripcionMercadoPagoTests, para
+    sincronizar_suscripcion_paypal()."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = User.objects.create_user(username='sync_pp_test', password='x')
+        cls.plan = Plan.objects.create(codigo='plan-sync-pp', nombre='Plan', precio_ars=100, precio_usd=10)
+
+    def _referencia(self):
+        return _referencia(self.usuario.id, 'plan', self.plan.id, region_cobro='OTHER', pais_detectado='US')
+
+    def test_crea_suscripcion_nueva_con_la_fecha_real_del_proveedor(self):
+        with patch('pagos.webhooks.obtener_suscripcion_paypal', return_value={
+            'status': 'ACTIVE', 'custom_id': self._referencia(),
+            'billing_info': {'next_billing_time': '2030-06-15T10:00:00Z'},
+        }):
+            usuario, detalle, hubo_cambio = sincronizar_suscripcion_paypal('sub_nueva')
+        self.assertEqual(usuario, self.usuario)
+        self.assertTrue(hubo_cambio)
+        sub = Suscripcion.objects.get(id_externo='sub_nueva')
+        self.assertEqual(sub.estado, 'activa')
+        self.assertEqual(sub.fecha_fin_periodo_actual.year, 2030)
+
+    def test_nunca_achica_la_fecha(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'paypal', 'sub_no_achica', dias_hasta_fin=40)
+        fecha_antes = sub.fecha_fin_periodo_actual
+        with patch('pagos.webhooks.obtener_suscripcion_paypal', return_value={
+            'status': 'ACTIVE', 'custom_id': self._referencia(),
+            'billing_info': {'next_billing_time': (timezone.now() + timedelta(days=3)).isoformat()},
+        }):
+            usuario, detalle, hubo_cambio = sincronizar_suscripcion_paypal('sub_no_achica')
+        self.assertFalse(hubo_cambio)
+        sub.refresh_from_db()
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)
+
+    def test_sin_next_billing_time_no_toca_la_fecha_pero_actualiza_estado(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'paypal', 'sub_expirada', estado='activa', dias_hasta_fin=20)
+        fecha_antes = sub.fecha_fin_periodo_actual
+        with patch('pagos.webhooks.obtener_suscripcion_paypal', return_value={
+            'status': 'EXPIRED', 'custom_id': self._referencia(), 'billing_info': {},
+        }):
+            usuario, detalle, hubo_cambio = sincronizar_suscripcion_paypal('sub_expirada')
+        self.assertTrue(hubo_cambio)
+        sub.refresh_from_db()
+        self.assertEqual(sub.estado, 'expirada')
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)
+
+
+class EventosRenovacionMercadoPagoTests(TestCase):
+    """subscription_authorized_payment (cada intento de cobro recurrente) y la
+    idempotencia especial que necesita -- ver el comentario en
+    pagos/webhooks.py:webhook_mercadopago()."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = User.objects.create_user(username='evento_renov_mp_test', password='x')
+        cls.plan = Plan.objects.create(codigo='plan-evento-mp', nombre='Plan', precio_ars=100, precio_usd=10)
+
+    def test_authorized_payment_approved_extiende_via_sincronizacion(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_cobro_1', dias_hasta_fin=2)
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        fecha_lejana = (timezone.now() + timedelta(days=33)).isoformat()
+        with patch('pagos.webhooks.obtener_authorized_payment_mercadopago', return_value={
+            'preapproval_id': 'preap_cobro_1', 'payment': {'status': 'approved'},
+        }), patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': referencia, 'next_payment_date': fecha_lejana,
+        }):
+            usuario, detalle = _aplicar_evento_mercadopago('subscription_authorized_payment', 'authpay_1')
+        self.assertEqual(usuario, self.usuario)
+        sub.refresh_from_db()
+        self.assertGreater(sub.fecha_fin_periodo_actual, timezone.now() + timedelta(days=30))
+
+    def test_authorized_payment_rejected_corta_a_pago_fallido_sin_tocar_fecha(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_cobro_2', estado='activa', dias_hasta_fin=15)
+        fecha_antes = sub.fecha_fin_periodo_actual
+        with patch('pagos.webhooks.obtener_authorized_payment_mercadopago', return_value={
+            'preapproval_id': 'preap_cobro_2', 'payment': {'status': 'rejected'},
+        }):
+            usuario, detalle = _aplicar_evento_mercadopago('subscription_authorized_payment', 'authpay_2')
+        self.assertEqual(usuario, self.usuario)
+        sub.refresh_from_db()
+        self.assertEqual(sub.estado, 'pago_fallido')
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)
+
+    def test_authorized_payment_pending_no_hace_nada(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_cobro_3', estado='activa', dias_hasta_fin=15)
+        estado_antes, fecha_antes = sub.estado, sub.fecha_fin_periodo_actual
+        with patch('pagos.webhooks.obtener_authorized_payment_mercadopago', return_value={
+            'preapproval_id': 'preap_cobro_3', 'payment': {'status': 'pending'},
+        }):
+            _aplicar_evento_mercadopago('subscription_authorized_payment', 'authpay_3')
+        sub.refresh_from_db()
+        self.assertEqual(sub.estado, estado_antes)
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)
+
+    def test_dedupe_normal_salta_un_subscription_preapproval_repetido(self):
+        """Control -- el comportamiento de ANTES de este cambio sigue intacto para el
+        resto de los tipos de evento: un id ya procesado SÍ se saltea."""
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        with patch('pagos.webhooks.verificar_firma_mercadopago', return_value=True), \
+             patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+                 'status': 'authorized', 'external_reference': referencia,
+                 'next_payment_date': (timezone.now() + timedelta(days=30)).isoformat(),
+             }):
+            payload = {'type': 'subscription_preapproval', 'data': {'id': 'preap_dedupe_1'}}
+            body = json.dumps(payload)
+            resp1 = self.client.post(reverse('webhook_mercadopago'), data=body, content_type='application/json')
+            resp2 = self.client.post(reverse('webhook_mercadopago'), data=body, content_type='application/json')
+        self.assertEqual(resp1.status_code, 200)
+        self.assertEqual(resp2.status_code, 200)
+        eventos = EventoPago.objects.filter(proveedor='mercadopago', id_evento_externo='preap_dedupe_1').order_by('creado_en')
+        self.assertEqual(eventos.count(), 2)
+        self.assertTrue(eventos[0].procesado_ok)
+        self.assertFalse(eventos[1].procesado_ok)
+        self.assertIn('duplicado', eventos[1].detalle)
+
+    def test_authorized_payment_mismo_id_distinto_payment_status_no_se_saltea(self):
+        """El hallazgo central del punto 4 del diseño: subscription_authorized_payment
+        reutiliza el MISMO id de evento (data.id) mientras ese cobro pasa de pendiente a
+        aprobado -- el dedupe normal NO debe saltear la segunda entrega, o el cobro real
+        nunca se aplicaría."""
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_mismo_id', dias_hasta_fin=2)
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        fecha_lejana = (timezone.now() + timedelta(days=33)).isoformat()
+        payload = {'type': 'subscription_authorized_payment', 'data': {'id': 'authpay_mismo_id'}}
+        body = json.dumps(payload)
+
+        with patch('pagos.webhooks.verificar_firma_mercadopago', return_value=True):
+            with patch('pagos.webhooks.obtener_authorized_payment_mercadopago', return_value={
+                'preapproval_id': 'preap_mismo_id', 'payment': {'status': 'pending'},
+            }):
+                resp1 = self.client.post(reverse('webhook_mercadopago'), data=body, content_type='application/json')
+            self.assertEqual(resp1.status_code, 200)
+            sub.refresh_from_db()
+            self.assertEqual(sub.estado, 'activa')  # 'pending' no hace nada todavía
+
+            with patch('pagos.webhooks.obtener_authorized_payment_mercadopago', return_value={
+                'preapproval_id': 'preap_mismo_id', 'payment': {'status': 'approved'},
+            }), patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+                'status': 'authorized', 'external_reference': referencia, 'next_payment_date': fecha_lejana,
+            }):
+                resp2 = self.client.post(reverse('webhook_mercadopago'), data=body, content_type='application/json')
+
+        self.assertEqual(resp2.status_code, 200)
+        sub.refresh_from_db()
+        self.assertGreater(sub.fecha_fin_periodo_actual, timezone.now() + timedelta(days=30))
+        eventos = EventoPago.objects.filter(proveedor='mercadopago', id_evento_externo='authpay_mismo_id')
+        self.assertEqual(eventos.count(), 2)
+        self.assertTrue(all(e.procesado_ok for e in eventos))  # ninguna se saltea como duplicado
+
+    def test_fallo_de_red_persistente_responde_error_y_no_200(self):
+        """Punto 5 del diseño: si la consulta al proveedor sigue fallando después del
+        reintento corto, el webhook responde un código de error real (nunca 200 sin
+        procesar) para que MercadoPago reintente la notificación más tarde, y queda un
+        EventoPago(requiere_atencion=True) para diagnóstico."""
+        payload = {'type': 'subscription_preapproval', 'data': {'id': 'preap_fallo_red'}}
+        body = json.dumps(payload)
+        with patch('pagos.webhooks.verificar_firma_mercadopago', return_value=True), \
+             patch('pagos.providers.time.sleep', return_value=None), \
+             patch('pagos.webhooks.obtener_preapproval_mercadopago', side_effect=requests.exceptions.ConnectionError("sin conexión")):
+            resp = self.client.post(reverse('webhook_mercadopago'), data=body, content_type='application/json')
+        self.assertEqual(resp.status_code, 503)
+        evento = EventoPago.objects.get(proveedor='mercadopago', id_evento_externo='preap_fallo_red')
+        self.assertFalse(evento.procesado_ok)
+        self.assertTrue(evento.requiere_atencion)
+        self.assertFalse(Suscripcion.objects.filter(id_externo='preap_fallo_red').exists())
+
+    def test_consultar_con_reintento_se_recupera_en_el_segundo_intento(self):
+        llamadas = {'n': 0}
+
+        def funcion_inestable():
+            llamadas['n'] += 1
+            if llamadas['n'] == 1:
+                raise requests.exceptions.ConnectionError("falla transitoria")
+            return 'ok'
+
+        with patch('pagos.providers.time.sleep', return_value=None):
+            resultado = consultar_con_reintento(funcion_inestable)
+        self.assertEqual(resultado, 'ok')
+        self.assertEqual(llamadas['n'], 2)
+
+
+class EventosRenovacionPaypalTests(TestCase):
+    """PAYMENT.SALE.COMPLETED (cobro recurrente exitoso), SUSPENDED y EXPIRED."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = User.objects.create_user(username='evento_renov_pp_test', password='x')
+        cls.plan = Plan.objects.create(codigo='plan-evento-pp', nombre='Plan', precio_ars=100, precio_usd=10)
+
+    def test_payment_sale_completed_extiende_via_sincronizacion(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'paypal', 'sub_sale_1', dias_hasta_fin=2)
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        fecha_lejana = (timezone.now() + timedelta(days=31)).isoformat()
+        resource = {'billing_agreement_id': 'sub_sale_1'}
+        with patch('pagos.webhooks.obtener_suscripcion_paypal', return_value={
+            'status': 'ACTIVE', 'custom_id': referencia, 'billing_info': {'next_billing_time': fecha_lejana},
+        }):
+            usuario, detalle = _aplicar_evento_paypal('PAYMENT.SALE.COMPLETED', resource)
+        self.assertEqual(usuario, self.usuario)
+        sub.refresh_from_db()
+        self.assertGreater(sub.fecha_fin_periodo_actual, timezone.now() + timedelta(days=30))
+
+    def test_payment_sale_completed_sin_billing_agreement_id_no_crashea(self):
+        """Ej. un evento simulado desde el Webhooks Simulator de PayPal, que no lo
+        completa -- ver CLAUDE.md."""
+        usuario, detalle = _aplicar_evento_paypal('PAYMENT.SALE.COMPLETED', {})
+        self.assertIsNone(usuario)
+        self.assertIn('billing_agreement_id', detalle)
+
+    def test_suspended_corta_a_pago_fallido_sin_tocar_fecha(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'paypal', 'sub_suspendida', estado='activa', dias_hasta_fin=15)
+        fecha_antes = sub.fecha_fin_periodo_actual
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        resource = {'custom_id': referencia, 'id': 'sub_suspendida'}
+        usuario, detalle = _aplicar_evento_paypal('BILLING.SUBSCRIPTION.SUSPENDED', resource)
+        self.assertEqual(usuario, self.usuario)
+        sub.refresh_from_db()
+        self.assertEqual(sub.estado, 'pago_fallido')
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)
+
+    def test_expired_marca_expirada_sin_tocar_fecha(self):
+        sub = _suscripcion_base(self.usuario, self.plan, 'paypal', 'sub_expirada_evento', estado='activa', dias_hasta_fin=1)
+        fecha_antes = sub.fecha_fin_periodo_actual
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        resource = {'custom_id': referencia, 'id': 'sub_expirada_evento'}
+        usuario, detalle = _aplicar_evento_paypal('BILLING.SUBSCRIPTION.EXPIRED', resource)
+        self.assertEqual(usuario, self.usuario)
+        sub.refresh_from_db()
+        self.assertEqual(sub.estado, 'expirada')
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)
+
+    def test_fallo_de_red_persistente_responde_error_y_no_200(self):
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        resource = {'billing_agreement_id': 'sub_fallo_red'}
+        payload = {'event_type': 'PAYMENT.SALE.COMPLETED', 'id': 'evt_fallo_red', 'resource': resource}
+        body = json.dumps(payload)
+        with patch('pagos.webhooks.verificar_firma_paypal', return_value=True), \
+             patch('pagos.providers.time.sleep', return_value=None), \
+             patch('pagos.webhooks.obtener_suscripcion_paypal', side_effect=requests.exceptions.ConnectionError("sin conexión")):
+            resp = self.client.post(reverse('webhook_paypal'), data=body, content_type='application/json')
+        self.assertEqual(resp.status_code, 503)
+        evento = EventoPago.objects.get(proveedor='paypal', id_evento_externo='evt_fallo_red')
+        self.assertFalse(evento.procesado_ok)
+        self.assertTrue(evento.requiere_atencion)
+
+
+class ReconciliarSuscripcionesCommandTests(TestCase):
+    """El comando reconciliar_suscripciones usa las mismas funciones de sincronización
+    que los webhooks -- ver pagos/management/commands/reconciliar_suscripciones.py."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = User.objects.create_user(username='reconciliar_test', password='x')
+        cls.plan = Plan.objects.create(codigo='plan-reconciliar', nombre='Plan', precio_ars=100, precio_usd=10)
+
+    def test_dry_run_no_escribe_pero_reporta_el_cambio_y_sale_con_codigo_1(self):
+        from io import StringIO
+        from django.core.management import call_command
+
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_comando_dry', dias_hasta_fin=2)
+        fecha_antes = sub.fecha_fin_periodo_actual
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        fecha_lejana = (timezone.now() + timedelta(days=40)).isoformat()
+
+        salida = StringIO()
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': referencia, 'next_payment_date': fecha_lejana,
+        }):
+            with self.assertRaises(SystemExit) as ctx:
+                call_command('reconciliar_suscripciones', '--dry-run', stdout=salida)
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn('dry-run', salida.getvalue())
+        sub.refresh_from_db()
+        self.assertEqual(sub.fecha_fin_periodo_actual, fecha_antes)  # NO escribió nada
+
+    def test_corre_de_verdad_escribe_el_cambio_y_sale_con_codigo_1(self):
+        from io import StringIO
+        from django.core.management import call_command
+
+        _suscripcion_base(self.usuario, self.plan, 'paypal', 'sub_comando_real', dias_hasta_fin=2)
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        fecha_lejana = (timezone.now() + timedelta(days=40)).isoformat()
+
+        salida = StringIO()
+        with patch('pagos.webhooks.obtener_suscripcion_paypal', return_value={
+            'status': 'ACTIVE', 'custom_id': referencia, 'billing_info': {'next_billing_time': fecha_lejana},
+        }):
+            with self.assertRaises(SystemExit) as ctx:
+                call_command('reconciliar_suscripciones', stdout=salida)
+        self.assertEqual(ctx.exception.code, 1)
+        sub = Suscripcion.objects.get(id_externo='sub_comando_real')
+        self.assertGreater(sub.fecha_fin_periodo_actual, timezone.now() + timedelta(days=35))
+
+    def test_sin_cambios_sale_con_codigo_0(self):
+        from io import StringIO
+        from django.core.management import call_command
+
+        sub = _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_sin_cambios', dias_hasta_fin=40)
+        referencia = _referencia(self.usuario.id, 'plan', self.plan.id)
+        # El proveedor informa una fecha MÁS VIEJA que la ya guardada -- nunca-achicar
+        # implica que esto no cuenta como "cambio" (ver SincronizarSuscripcionMercadoPagoTests).
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago', return_value={
+            'status': 'authorized', 'external_reference': referencia,
+            'next_payment_date': (timezone.now() + timedelta(days=3)).isoformat(),
+        }):
+            try:
+                call_command('reconciliar_suscripciones', stdout=StringIO())
+            except SystemExit:
+                self.fail("no debería salir con código distinto de cero si no hubo cambios")
+        sub.refresh_from_db()
+        self.assertGreater(sub.fecha_fin_periodo_actual, timezone.now() + timedelta(days=35))
+
+    def test_suscripcion_cancelada_se_excluye_no_consulta_al_proveedor(self):
+        from io import StringIO
+        from django.core.management import call_command
+
+        _suscripcion_base(self.usuario, self.plan, 'mercadopago', 'preap_cancelada_excluida', estado='cancelada', dias_hasta_fin=10)
+        with patch('pagos.webhooks.obtener_preapproval_mercadopago') as mock_get:
+            call_command('reconciliar_suscripciones', stdout=StringIO())
+        mock_get.assert_not_called()
