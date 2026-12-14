@@ -519,6 +519,7 @@
                     </button>
                     <div class="navbar-gab__menu-list" id="user-menu-list" role="menu" aria-labelledby="user-menu-trigger">
                         <a href="{% url 'perfil' %}" class="navbar-gab__menu-item" role="menuitem">{% trans "Mi perfil" %}</a>
+                        <a href="{% url 'planes' %}" class="navbar-gab__menu-item" role="menuitem">{% trans "Mi plan" %}</a>
                         <form method="post" action="{% url 'logout' %}" style="margin: 0;">
                             {% csrf_token %}
                             <button type="submit" class="navbar-gab__menu-item" style="width: 100%;">{% trans "Salir" %}</button>

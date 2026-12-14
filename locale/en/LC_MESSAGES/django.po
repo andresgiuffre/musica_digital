@@ -475,6 +475,10 @@ msgstr "User menu"
 msgid "Mi perfil"
 msgstr "My profile"
 
+#: .\templates\base.html:522
+msgid "Mi plan"
+msgstr "My plan"
+
 #: .\templates\base.html:524
 msgid "Salir"
 msgstr "Log out"

@@ -1118,3 +1118,29 @@ class ComentariosTemplateNoFiltradosTests(TestCase):
         """El segundo caso real encontrado en esta etapa -- cubierto explícitamente,
         no solo por la cobertura genérica de arriba."""
         self._assert_sin_comentarios_filtrados('checkout_retorno')
+
+
+class MenuUsuarioMiPlanTests(TestCase):
+    """
+    templates/base.html -- entrada "Mi plan" en el menú de usuario (junto a "Mi perfil"
+    y "Salir"), agregada a pedido explícito. Enlaza a la página de planes existente, que
+    ya muestra "Tu plan actual: X, vence el DD/MM" cuando hay suscripción vigente -- no
+    agrega ninguna vista ni lógica nueva, solo el link. No toca la navbar principal (los
+    5 links de `.navbar-gab__links`), solo el dropdown del avatar.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.usuario = User.objects.create_user(username='menu_mi_plan_test', password='x')
+
+    def test_usuario_logueado_ve_el_link_mi_plan_a_la_pagina_de_planes(self):
+        self.client.force_login(self.usuario)
+        resp = self.client.get(reverse('dashboard'))
+        self.assertContains(resp, 'Mi plan')
+        self.assertContains(resp, reverse('planes'))
+
+    def test_usuario_anonimo_no_ve_el_menu_de_usuario_en_absoluto(self):
+        """El dropdown entero (incluido 'Mi plan') solo existe para un usuario
+        logueado -- mismo gating que 'Mi perfil'/'Salir', nada nuevo que agregar acá."""
+        resp = self.client.get(reverse('login'))
+        self.assertNotContains(resp, 'Mi plan')
